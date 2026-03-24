@@ -1,0 +1,960 @@
+Discord bot
+import discord
+from discord.ext import commands
+from discord import app_commands
+from dotenv import load_dotenv
+import os
+import random
+import asyncio
+import time
+
+load_dotenv()
+TOKEN = os.getenv("TOKEN")
+
+# ==================================================
+# CONFIG
+# ==================================================
+GUILD_ID           = 1485761767497011384
+TICKET_CATEGORY_ID = 1485764017107767296
+STAFF_ROLE_ID      = 1485763799792357549
+LOG_CHANNEL_ID     = 1485764231453474937
+REP_CHANNEL_ID     = 1485764714087710771
+HELP_CHANNEL_ID    = 1485764398248235089
+
+PAYPAL_EMAIL   = "tavo@email.com"
+BANK_IBAN      = "LTxxxx xxxx xxxx xxxx"
+BANK_RECIPIENT = "LT MARKET"
+LTC_ADDRESS    = "LTC_ADRESAS_ČIIA"
+SOL_ADDRESS    = "SOL_ADRESAS_ČIIA"
+BUY_PRICE      = 5.00  # Numatytoji kaina /buy komandai (€)
+
+MAIN_COLOR    = discord.Color.from_rgb(0, 170, 255)
+SUCCESS_COLOR = discord.Color.from_rgb(0, 200, 100)
+DANGER_COLOR  = discord.Color.from_rgb(220, 50, 50)
+WARN_COLOR    = discord.Color.from_rgb(255, 165, 0)
+FOOTER        = "LT MARKET | Saugūs sandoriai"
+
+REP_COOLDOWN = 86400   # 24 valandos
+AI_COOLDOWN  = 10      # 10 sekundžių
+
+# ==================================================
+# SANDĖLIS
+# ==================================================
+products = {
+    "užsisakyti": ["item1:pass1", "item2:pass2", "item3:pass3"],
+    "keitykla":   ["exchange1:data1", "exchange2:data2"],
+    "pasikeisti": ["trade1:info1", "trade2:info2"],
+}
+
+CATEGORY_MAP = {
+    "Užsisakyti": "užsisakyti",
+    "Keitykla":   "keitykla",
+    "Pasikeisti": "pasikeisti",
+}
+
+# ==================================================
+# DUOMENŲ SAUGYKLOS
+# ==================================================
+tickets       = {}   # channel_id -> {user_id, product, order_id, claimed_by, status, payment_method}
+user_tickets  = {}   # user_id -> channel_id
+balances      = {}   # user_id -> float
+rep_cooldowns = {}   # user_id -> timestamp
+ai_cooldowns  = {}   # user_id -> timestamp
+total_reps    = 0
+
+stats = {
+    "tickets_created": 0,
+    "total_sales":     0,
+    "delivered":       0,
+    "closed":          0,
+}
+
+# ==================================================
+# AI ATSAKYMŲ BIBLIOTEKA
+# ==================================================
+AI_RESPONSES = [
+    {
+        "keywords": ["kaina", "price", "kiek kainuoja", "kaip kainuoja", "cost", "kiek"],
+        "title": "💰 Kainodara",
+        "desc": (
+            "Kainodara priklauso nuo kategorijos ir pasirinkto produkto.\n\n"
+            "📌 Tikslią kainą gausite atidarę ticket'ą.\n"
+            "Staff greitai atsakys ir pateiks pasiūlymą."
+        ),
+    },
+    {
+        "keywords": ["kaip pirkti", "kaip užsisakyti", "buy", "pirkimas", "užsakymas", "kaip veikia"],
+        "title": "🛒 Kaip pirkti?",
+        "desc": (
+            "**Pirkimo procesas:**\n\n"
+            "1️⃣ Eikite į ticket kanalą\n"
+            "2️⃣ Pasirinkite kategoriją iš meniu\n"
+            "3️⃣ Pasirinkite apmokėjimo būdą\n"
+            "4️⃣ Atlikite mokėjimą ir atsiųskite įrodymą\n"
+            "5️⃣ Staff patvirtins ir pristatys produktą"
+        ),
+    },
+    {
+        "keywords": ["paypal", "pay pal", "pp"],
+        "title": "💙 PayPal mokėjimas",
+        "desc": (
+            f"**PayPal:** `{PAYPAL_EMAIL}`\n\n"
+            "Atlikite mokėjimą ir atsiųskite ekrano kopiją ticket'e.\n"
+            "Staff patvirtins ir pristatys produktą."
+        ),
+    },
+    {
+        "keywords": ["bank", "bankas", "pavedimas", "iban", "transfer"],
+        "title": "🏦 Banko pavedimas",
+        "desc": (
+            f"**Gavėjas:** `{BANK_RECIPIENT}`\n"
+            f"**IBAN:** `{BANK_IBAN}`\n\n"
+            "Atlikite pavedimą ir atsiųskite įrodymą ticket'e."
+        ),
+    },
+    {
+        "keywords": ["crypto", "ltc", "litecoin", "solana", "sol", "kriptovaliuta"],
+        "title": "🪙 Kriptovaliuta",
+        "desc": (
+            "Palaikome šias kriptovaliutas:\n\n"
+            f"🪙 **LTC:** `{LTC_ADDRESS}`\n"
+            f"🟣 **SOL:** `{SOL_ADDRESS}`\n\n"
+            "Atlikite pervedimą ir atsiųskite transakcijos ID ticket'e."
+        ),
+    },
+    {
+        "keywords": ["ticket", "bilietas", "kaip atidaryti", "paramos"],
+        "title": "🎫 Ticket sistema",
+        "desc": (
+            "Norėdami atidaryti ticket'ą:\n\n"
+            "1️⃣ Eikite į ticket kanalą\n"
+            "2️⃣ Pasirinkite kategoriją iš meniu\n"
+            "3️⃣ Privatus kanalas bus sukurtas automatiškai\n\n"
+            "⚠️ Galimas tik vienas ticket'as vienu metu."
+        ),
+    },
+    {
+        "keywords": ["rep", "reputacija", "atsiliepimai", "review", "vouch"],
+        "title": "⭐ Rep / Atsiliepimai",
+        "desc": (
+            "Norėdami palikti atsiliepimą:\n\n"
+            "Parašykite `+rep` rep kanale!\n\n"
+            "Galima rašyti kartą per 24 valandas.\n"
+            "Visi atsiliepimai matomi visiems nariams."
+        ),
+    },
+    {
+        "keywords": ["stock", "sandėlis", "atsargos", "ar turite", "ar yra"],
+        "title": "📦 Sandėlio info",
+        "desc": (
+            "Sandėlyje turimi produktai:\n\n"
+            + "\n".join(
+                f"• **{k.capitalize()}** — `{len(v)}` vnt."
+                for k, v in products.items()
+            )
+            + "\n\n📌 Tikslesnei infot atidarykite ticket'ą."
+        ),
+    },
+    {
+        "keywords": ["produktas", "product", "ką parduodate", "ką turite", "parduodate"],
+        "title": "🛒 Mūsų produktai",
+        "desc": (
+            "Siūlome šias kategorijas:\n\n"
+            "🛒 **Užsisakyti** — nauji produktai\n"
+            "🔄 **Keitykla** — produktų keitimas\n"
+            "📦 **Pasikeisti** — keitimosi paslauga\n\n"
+            "Atidarykite ticket'ą ir sužinokite daugiau!"
+        ),
+    },
+    {
+        "keywords": ["support", "pagalba", "help", "problema", "issue"],
+        "title": "🆘 Pagalba",
+        "desc": (
+            "Kilus klausimų ar problemų:\n\n"
+            "1️⃣ Atidarykite ticket'ą\n"
+            "2️⃣ Aprašykite problemą\n"
+            "3️⃣ Staff padės kuo greičiau\n\n"
+            "⚡ Vidutinis atsakymo laikas: < 30 min."
+        ),
+    },
+]
+
+AI_FALLBACK = (
+    "Nesu tikras dėl šio klausimo, tačiau rekomenduoju atidaryti ticket'ą — "
+    "staff mielai padės! 😊"
+)
+
+
+def get_ai_response(text: str):
+    text_lower = text.lower()
+    for entry in AI_RESPONSES:
+        if any(kw in text_lower for kw in entry["keywords"]):
+            return entry
+    return None
+
+
+# ==================================================
+# INTENTS & BOT
+# ==================================================
+intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
+
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+# ==================================================
+# PAGALBINĖS FUNKCIJOS
+# ==================================================
+def is_staff(member: discord.Member) -> bool:
+    return any(r.id == STAFF_ROLE_ID for r in member.roles)
+
+
+async def log_action(guild: discord.Guild, title: str, desc: str, color=MAIN_COLOR):
+    if not LOG_CHANNEL_ID:
+        return
+    ch = guild.get_channel(LOG_CHANNEL_ID)
+    if not ch:
+        return
+    embed = discord.Embed(title=title, description=desc, color=color)
+    embed.set_footer(text=FOOTER)
+    await ch.send(embed=embed)
+
+
+def build_panel_embed():
+    embed = discord.Embed(
+        title="🛒  LT MARKET",
+        description=(
+            "**Sveiki atvykę į LT MARKET!**\n\n"
+            "Pasirinkite paslaugą žemiau, kad atidaryti ticket'ą.\n\n"
+            "🛒 **Užsisakyti** — nauja prekė\n"
+            "🔄 **Keitykla** — produkto keitimas\n"
+            "📦 **Pasikeisti** — keitimosi paslauga\n\n"
+            "⚡ Atsakome greitai • 🔒 Saugūs sandoriai"
+        ),
+        color=MAIN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    return embed
+
+
+# ==================================================
+# CLOSE CONFIRM VIEW
+# ==================================================
+class CloseConfirmView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=30)
+
+    @discord.ui.button(label="Taip, uždaryti", style=discord.ButtonStyle.danger, emoji="❌")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Tik staff gali uždaryti.", ephemeral=True)
+        channel_id = interaction.channel.id
+        data = tickets.pop(channel_id, None)
+        if data:
+            user_tickets.pop(data["user_id"], None)
+            stats["closed"] += 1
+        await interaction.response.send_message("🔒 Uždaroma...")
+        await log_action(interaction.guild, "🔒 Ticket uždarytas",
+                         f"**Kanalas:** {interaction.channel.name}\n**Uždarytas:** {interaction.user.mention}",
+                         DANGER_COLOR)
+        await asyncio.sleep(2)
+        await interaction.channel.delete()
+
+    @discord.ui.button(label="Atšaukti", style=discord.ButtonStyle.secondary, emoji="↩️")
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message("↩️ Atšaukta.", ephemeral=True)
+        self.stop()
+
+
+# ==================================================
+# TICKET BUTTONS (persistent)
+# ==================================================
+class TicketButtons(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Apsiimti", style=discord.ButtonStyle.success, emoji="🔒", custom_id="ticket:claim")
+    async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Tik staff gali apsiimti.", ephemeral=True)
+        data = tickets.get(interaction.channel.id)
+        if data and data.get("claimed_by"):
+            return await interaction.response.send_message(
+                f"⚠️ Jau apsiėmė **{data['claimed_by']}**.", ephemeral=True
+            )
+        if data:
+            data["claimed_by"] = interaction.user.name
+        button.label = f"Apsiėmė {interaction.user.name}"
+        button.disabled = True
+        button.style = discord.ButtonStyle.secondary
+        await interaction.response.edit_message(view=self)
+        await log_action(interaction.guild, "🔒 Ticket apsiimtas",
+                         f"**Kanalas:** {interaction.channel.name}\n**Staff:** {interaction.user.mention}")
+        print(f"[CLAIM] {interaction.user} apsiėmė {interaction.channel.name}")
+
+    @discord.ui.button(label="Uždaryti", style=discord.ButtonStyle.danger, emoji="❌", custom_id="ticket:close")
+    async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Tik staff gali uždaryti.", ephemeral=True)
+        embed = discord.Embed(
+            title="⚠️ Uždaryti ticket?",
+            description="Ar tikrai norite uždaryti? Kanalas bus ištrintas.",
+            color=DANGER_COLOR
+        )
+        embed.set_footer(text=FOOTER)
+        await interaction.response.send_message(embed=embed, view=CloseConfirmView())
+
+    @discord.ui.button(label="Informuoti", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id="ticket:notify")
+    async def notify(self, interaction: discord.Interaction, button: discord.ui.Button):
+        staff = interaction.guild.get_role(STAFF_ROLE_ID)
+        await interaction.response.send_message(f"🔔 {staff.mention} — klientas laukia pagalbos!")
+
+
+# ==================================================
+# CRYPTO SENT VIEW (dinaminis, ne persistent)
+# ==================================================
+class CryptoSentView(discord.ui.View):
+    def __init__(self, coin: str):
+        super().__init__(timeout=120)
+        self.coin = coin
+
+    @discord.ui.button(label="✅ Siunčiau mokėjimą", style=discord.ButtonStyle.success)
+    async def sent(self, interaction: discord.Interaction, button: discord.ui.Button):
+        data = tickets.get(interaction.channel.id if interaction.channel else None)
+        if not data or interaction.user.id != data["user_id"]:
+            return await interaction.response.send_message(
+                "❌ Tik užsakymo savininkas gali tai paspausti.", ephemeral=True
+            )
+        button.disabled = True
+        await interaction.response.edit_message(view=self)
+
+        checking_embed = discord.Embed(
+            title=f"🔍 Tikrinama {self.coin} blockchain...",
+            description=(
+                "⏳ **Jungiamasi prie tinklo...**\n"
+                "📡 Ieškoma transakcijos..."
+            ),
+            color=WARN_COLOR
+        )
+        checking_embed.set_footer(text=FOOTER)
+        msg = await interaction.channel.send(embed=checking_embed)
+
+        await asyncio.sleep(random.randint(3, 6))
+
+        results = [
+            ("⏳ Laukiama patvirtinimų",
+             "Tinklas aptiko transakciją. Laukiama 1/3 patvirtinimų."),
+            ("🔄 1/3 patvirtinimų",
+             "Transakcija randama blokų grandinėje. Daugiau mazgų patvirtins netrukus."),
+            ("📡 Transakcija aptikta",
+             "Patvirtinimų skaičius auga. Staff peržiūrės ir patvirtins."),
+        ]
+        status_title, status_desc = random.choice(results)
+
+        result_embed = discord.Embed(
+            title=f"⛓️ {self.coin} | {status_title}",
+            description=(
+                f"**Statusas:** `{status_desc}`\n\n"
+                "📋 **Tolesni veiksmai:**\n"
+                "Staff peržiūrės transakciją ir patvirtins mokėjimą.\n\n"
+                "⚠️ *Tai gali užtrukti kelias minutes.*"
+            ),
+            color=MAIN_COLOR
+        )
+        result_embed.set_footer(text=FOOTER)
+        await msg.edit(embed=result_embed)
+
+
+# ==================================================
+# CONFIRM PAYMENT VIEW (persistent)
+# ==================================================
+class ConfirmPaymentView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ Patvirtinti mokėjimą", style=discord.ButtonStyle.success, custom_id="payment:confirm")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Tik staff gali patvirtinti.", ephemeral=True)
+
+        await interaction.response.defer()
+
+        channel_id = interaction.channel.id
+        data = tickets.get(channel_id)
+        if not data:
+            return await interaction.followup.send("❌ Ticket duomenys nerasti.", ephemeral=True)
+        if data.get("status") == "delivered":
+            return await interaction.followup.send("⚠️ Šis užsakymas jau pristatytas.", ephemeral=True)
+
+        category = data.get("product", "užsisakyti")
+        stock = products.get(category, [])
+        if not stock:
+            return await interaction.followup.send(
+                "❌ **Sandėlis tuščias** šiai kategorijai. Papildykite produktus.", ephemeral=True
+            )
+
+        item = random.choice(stock)
+        stock.remove(item)
+        data["status"] = "delivered"
+        stats["delivered"] += 1
+        stats["total_sales"] += 1
+
+        user = interaction.guild.get_member(data["user_id"])
+        dm_ok = True
+        try:
+            dm_embed = discord.Embed(
+                title="✅ Užsakymas pristatytas!",
+                description=(
+                    f"**Užsakymo nr:** `#{data['order_id']}`\n\n"
+                    f"**Jūsų produktas:**\n```{item}```\n\n"
+                    "🙏 Ačiū, kad pirkote **LT MARKET**!\n"
+                    "Kilus klausimų — susisiekite su staff."
+                ),
+                color=SUCCESS_COLOR
+            )
+            dm_embed.set_footer(text=FOOTER)
+            if user:
+                await user.send(embed=dm_embed)
+        except Exception:
+            dm_ok = False
+
+        button.disabled = True
+        button.label = "✅ Patvirtinta"
+        await interaction.message.edit(view=self)
+
+        done_embed = discord.Embed(
+            title="🎉 Pristatyta sėkmingai!",
+            description=(
+                f"✅ **Mokėjimas patvirtintas**\n"
+                f"📦 **Produktas išsiųstas į DM**"
+                + (" ⚠️ *(DM nepristatyta)*" if not dm_ok else "") + "\n"
+                f"🧾 **Užsakymo nr:** `#{data['order_id']}`\n\n"
+                "*Kanalas užsidarys po 10 sekundžių.*"
+            ),
+            color=SUCCESS_COLOR
+        )
+        done_embed.set_footer(text=FOOTER)
+        await interaction.channel.send(embed=done_embed)
+
+        await log_action(interaction.guild, "📦 Produktas pristatytas",
+                         f"**Užsakymo nr:** `#{data['order_id']}`\n"
+                         f"**Vartotojas:** {user.mention if user else 'Nežinomas'}\n"
+                         f"**Staff:** {interaction.user.mention}",
+                         SUCCESS_COLOR)
+        print(f"[DELIVERED] Užsakymas #{data['order_id']} → {user}")
+
+        await asyncio.sleep(10)
+        removed = tickets.pop(channel_id, None)
+        if removed:
+            user_tickets.pop(removed["user_id"], None)
+        try:
+            await interaction.channel.delete()
+        except Exception:
+            pass
+
+
+# ==================================================
+# PAYMENT VIEW (persistent)
+# ==================================================
+class PaymentView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="💙 PayPal", style=discord.ButtonStyle.secondary, custom_id="pay:paypal")
+    async def paypal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        data = tickets.get(interaction.channel.id)
+        if data:
+            data["payment_method"] = "PayPal"
+        embed = discord.Embed(
+            title="💙 PAYPAL APMOKĖJIMAS",
+            description=(
+                f"**PayPal:** `{PAYPAL_EMAIL}`\n\n"
+                "**Žingsniai:**\n"
+                "1️⃣ Perveskite sumą\n"
+                "2️⃣ Atsiųskite ekrano kopiją čia\n"
+                "3️⃣ Palaukite staff patvirtinimo"
+            ),
+            color=discord.Color.from_rgb(0, 112, 186)
+        )
+        embed.set_footer(text=FOOTER)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🏦 Bankas", style=discord.ButtonStyle.secondary, custom_id="pay:bank")
+    async def bank(self, interaction: discord.Interaction, button: discord.ui.Button):
+        data = tickets.get(interaction.channel.id)
+        if data:
+            data["payment_method"] = "Bank"
+        embed = discord.Embed(
+            title="🏦 BANKO APMOKĖJIMAS",
+            description=(
+                f"**Gavėjas:** `{BANK_RECIPIENT}`\n"
+                f"**IBAN:** `{BANK_IBAN}`\n"
+                "**Paskirtis:** `papildymas`\n\n"
+                "**Žingsniai:**\n"
+                "1️⃣ Atlikite pavedimą\n"
+                "2️⃣ Atsiųskite pavedimo ekrano kopiją\n"
+                "3️⃣ Palaukite staff patvirtinimo"
+            ),
+            color=discord.Color.from_rgb(0, 150, 100)
+        )
+        embed.set_footer(text=FOOTER)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🪙 LTC", style=discord.ButtonStyle.secondary, custom_id="pay:ltc")
+    async def ltc(self, interaction: discord.Interaction, button: discord.ui.Button):
+        data = tickets.get(interaction.channel.id)
+        if data:
+            data["payment_method"] = "LTC"
+        embed = discord.Embed(
+            title="🪙 LITECOIN APMOKĖJIMAS",
+            description=(
+                f"**LTC adresas:**\n`{LTC_ADDRESS}`\n\n"
+                "**Žingsniai:**\n"
+                "1️⃣ Siųskite tikslią sumą\n"
+                "2️⃣ Paspauskite žemiau kai nusiuntėte\n"
+                "3️⃣ Staff patvirtins galutinai"
+            ),
+            color=discord.Color.from_rgb(180, 180, 180)
+        )
+        embed.set_footer(text=FOOTER)
+        await interaction.response.send_message(embed=embed, view=CryptoSentView("LTC"), ephemeral=True)
+
+    @discord.ui.button(label="🟣 Solana", style=discord.ButtonStyle.secondary, custom_id="pay:sol")
+    async def sol(self, interaction: discord.Interaction, button: discord.ui.Button):
+        data = tickets.get(interaction.channel.id)
+        if data:
+            data["payment_method"] = "Solana"
+        embed = discord.Embed(
+            title="🟣 SOLANA APMOKĖJIMAS",
+            description=(
+                f"**SOL adresas:**\n`{SOL_ADDRESS}`\n\n"
+                "**Žingsniai:**\n"
+                "1️⃣ Siųskite tikslią sumą\n"
+                "2️⃣ Paspauskite žemiau kai nusiuntėte\n"
+                "3️⃣ Staff patvirtins galutinai"
+            ),
+            color=discord.Color.from_rgb(153, 69, 255)
+        )
+        embed.set_footer(text=FOOTER)
+        await interaction.response.send_message(embed=embed, view=CryptoSentView("Solana"), ephemeral=True)
+
+
+# ==================================================
+# TICKET SELECT (persistent)
+# ==================================================
+class TicketSelect(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(label="Užsisakyti", emoji="🛒", description="Užsisakykite produktą"),
+            discord.SelectOption(label="Keitykla",   emoji="🔄", description="Keiskite produktą"),
+            discord.SelectOption(label="Pasikeisti", emoji="📦", description="Keitimosi paslauga"),
+        ]
+        super().__init__(
+            placeholder="📌 Pasirinkite kategoriją...",
+            options=options,
+            custom_id="ticket:select"
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id in user_tickets:
+            ch = interaction.guild.get_channel(user_tickets[interaction.user.id])
+            if ch:
+                return await interaction.response.send_message(
+                    f"❌ Jau turi atidarytą ticket'ą: {ch.mention}", ephemeral=True
+                )
+            del user_tickets[interaction.user.id]
+
+        await interaction.response.defer(ephemeral=True)
+
+        guild          = interaction.guild
+        staff          = guild.get_role(STAFF_ROLE_ID)
+        category_label = self.values[0]
+        category_key   = CATEGORY_MAP.get(category_label, "užsisakyti")
+        order_id       = random.randint(1000000, 9999999)
+
+        channel = await guild.create_text_channel(
+            name=f"order-{order_id}",
+            category=guild.get_channel(TICKET_CATEGORY_ID),
+            overwrites={
+                guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                interaction.user:   discord.PermissionOverwrite(view_channel=True, send_messages=True),
+                staff:              discord.PermissionOverwrite(view_channel=True, send_messages=True),
+            }
+        )
+
+        tickets[channel.id] = {
+            "user_id":        interaction.user.id,
+            "product":        category_key,
+            "order_id":       order_id,
+            "claimed_by":     None,
+            "status":         "pending",
+            "payment_method": None,
+        }
+        user_tickets[interaction.user.id] = channel.id
+        stats["tickets_created"] += 1
+
+        embed = discord.Embed(
+            title="🛒 NAUJAS UŽSAKYMAS",
+            description=(
+                f"👋 Sveikas, {interaction.user.mention}!\n\n"
+                f"✅ **Užsakymas sukurtas**\n"
+                f"📁 **Kategorija:** {category_label}\n"
+                f"⏳ **Būsena:** Laukiama staff\n\n"
+                f"⚠️ **Netaginkite staff** — jie ateis kai galės\n\n"
+                f"🧾 **Užsakymo nr:** `#{order_id}`"
+            ),
+            color=MAIN_COLOR
+        )
+        embed.set_thumbnail(url=interaction.user.display_avatar.url)
+        embed.set_footer(text=FOOTER)
+
+        await channel.send(content=staff.mention, embed=embed, view=TicketButtons())
+
+        pay_embed = discord.Embed(
+            title="💳 PASIRINKITE APMOKĖJIMO BŪDĄ",
+            description=(
+                "Pasirinkite vieną iš žemiau esančių apmokėjimo būdų.\n\n"
+                "📸 Po apmokėjimo **atsiųskite įrodymą čia** — "
+                "botas automatiškai informuos staff."
+            ),
+            color=MAIN_COLOR
+        )
+        pay_embed.set_footer(text=FOOTER)
+        await channel.send(embed=pay_embed, view=PaymentView())
+
+        await interaction.followup.send(f"✅ Ticket sukurtas: {channel.mention}", ephemeral=True)
+        await log_action(guild, "🎫 Naujas ticket",
+                         f"**Vartotojas:** {interaction.user.mention}\n"
+                         f"**Kategorija:** {category_label}\n"
+                         f"**Užsakymo nr:** `#{order_id}`")
+        print(f"[NEW TICKET] #{order_id} → {interaction.user} ({category_label})")
+
+
+class TicketPanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(TicketSelect())
+
+
+# ==================================================
+# ON MESSAGE
+# ==================================================
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+
+    await bot.process_commands(message)
+
+    # ── MOKĖJIMO ĮRODYMO APTIKIMAS ──
+    if message.channel.id in tickets:
+        data = tickets[message.channel.id]
+        if (message.author.id == data["user_id"]
+                and data.get("status") not in ("delivered", "closed")):
+            if message.attachments:
+                for att in message.attachments:
+                    if any(att.filename.lower().endswith(ext)
+                           for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp"]):
+                        data["status"] = "waiting_proof"
+                        staff = message.guild.get_role(STAFF_ROLE_ID)
+                        embed = discord.Embed(
+                            title="📸 Mokėjimo įrodymas gautas",
+                            description=(
+                                f"**Vartotojas:** {message.author.mention}\n"
+                                f"**Užsakymo nr:** `#{data['order_id']}`\n"
+                                f"**Apmokėjimo būdas:** "
+                                f"`{data.get('payment_method') or 'Nenurodyta'}`\n\n"
+                                "✅ Staff, patikrinkite ir patvirtinkite žemiau."
+                            ),
+                            color=MAIN_COLOR
+                        )
+                        embed.set_footer(text=FOOTER)
+                        await message.channel.send(
+                            content=f"🔔 {staff.mention}",
+                            embed=embed,
+                            view=ConfirmPaymentView()
+                        )
+                        await log_action(message.guild, "📸 Įrodymas gautas",
+                                         f"**Kanalas:** {message.channel.mention}\n"
+                                         f"**Vartotojas:** {message.author.mention}")
+                        print(f"[PROOF] #{data['order_id']} — {message.author}")
+                        break
+
+    # ── REP SISTEMA ──
+    if REP_CHANNEL_ID and message.channel.id == REP_CHANNEL_ID:
+        if "+rep" in message.content.lower():
+            global total_reps
+            now  = time.time()
+            last = rep_cooldowns.get(message.author.id, 0)
+            if now - last < REP_COOLDOWN:
+                remaining = int((REP_COOLDOWN - (now - last)) / 3600)
+                await message.reply(
+                    f"⏳ Rep galima rašyti kartą per 24h. Liko: `~{remaining}h`",
+                    delete_after=5
+                )
+                return
+            rep_cooldowns[message.author.id] = now
+            total_reps += 1
+            embed = discord.Embed(
+                title="⭐ Naujas atsiliepimas!",
+                description=(
+                    f"**{message.author.mention}** paliko teigiamą atsiliepimą!\n\n"
+                    f"⭐ **LT MARKET** turi **{total_reps}** teigiamų atsiliepimų!"
+                ),
+                color=WARN_COLOR
+            )
+            embed.set_footer(text=FOOTER)
+            await message.channel.send(embed=embed)
+
+    # ── AI PAGALBOS KANALAS ──
+    if HELP_CHANNEL_ID and message.channel.id == HELP_CHANNEL_ID:
+        now  = time.time()
+        last = ai_cooldowns.get(message.author.id, 0)
+        if now - last < AI_COOLDOWN:
+            return
+        result = get_ai_response(message.content)
+        if result:
+            ai_cooldowns[message.author.id] = now
+            async with message.channel.typing():
+                await asyncio.sleep(1)
+            embed = discord.Embed(
+                title=result["title"], description=result["desc"], color=MAIN_COLOR
+            )
+            embed.set_footer(text=FOOTER)
+            await message.reply(embed=embed, mention_author=False)
+
+    # ── BOTO PAMINĖJIMAS ──
+    if bot.user in message.mentions and not message.author.bot:
+        now  = time.time()
+        last = ai_cooldowns.get(message.author.id, 0)
+        if now - last < AI_COOLDOWN:
+            return
+        ai_cooldowns[message.author.id] = now
+        result = get_ai_response(message.content)
+        async with message.channel.typing():
+            await asyncio.sleep(1)
+        if result:
+            embed = discord.Embed(
+                title=result["title"], description=result["desc"], color=MAIN_COLOR
+            )
+        else:
+            embed = discord.Embed(
+                title="🤖 LT MARKET Asistantas",
+                description=AI_FALLBACK,
+                color=MAIN_COLOR
+            )
+        embed.set_footer(text=FOOTER)
+        await message.reply(embed=embed, mention_author=False)
+
+
+# ==================================================
+# KOMANDOS (!prefix)
+# ==================================================
+@bot.command()
+async def panel(ctx):
+    await ctx.send(embed=build_panel_embed(), view=TicketPanel())
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+
+
+@bot.command(aliases=["balance"])
+async def bal(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    amount = balances.get(target.id, 0.0)
+    embed = discord.Embed(
+        title="💰 Balansas",
+        description=f"**{target.display_name}** balansas:\n\n**`{amount:.2f} €`**",
+        color=MAIN_COLOR
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command()
+async def addbal(ctx, member: discord.Member, amount: float):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    balances[member.id] = balances.get(member.id, 0.0) + amount
+    embed = discord.Embed(
+        title="✅ Balansas papildytas",
+        description=(
+            f"**{member.mention}** balansas padidintas **+{amount:.2f} €**\n"
+            f"**Naujas balansas:** `{balances[member.id]:.2f} €`"
+        ),
+        color=SUCCESS_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "💰 Balansas papildytas",
+                     f"**Vartotojas:** {member.mention}\n**Suma:** +{amount:.2f} €\n"
+                     f"**Staff:** {ctx.author.mention}")
+
+
+@bot.command()
+async def removebal(ctx, member: discord.Member, amount: float):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    balances[member.id] = max(0.0, balances.get(member.id, 0.0) - amount)
+    embed = discord.Embed(
+        title="✅ Balansas sumažintas",
+        description=(
+            f"**{member.mention}** balansas sumažintas **-{amount:.2f} €**\n"
+            f"**Naujas balansas:** `{balances[member.id]:.2f} €`"
+        ),
+        color=WARN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "💰 Balansas sumažintas",
+                     f"**Vartotojas:** {member.mention}\n**Suma:** -{amount:.2f} €\n"
+                     f"**Staff:** {ctx.author.mention}")
+
+
+@bot.command()
+async def stats(ctx):
+    stock_info = "\n".join(
+        f"• **{k.capitalize()}** — `{len(v)}` vnt." for k, v in products.items()
+    )
+    embed = discord.Embed(
+        title="📊 LT MARKET Statistika",
+        description=(
+            f"🎫 **Ticket'ai sukurti:** `{stats['tickets_created']}`\n"
+            f"💰 **Iš viso pardavimų:** `{stats['total_sales']}`\n"
+            f"📦 **Produktai pristatyti:** `{stats['delivered']}`\n"
+            f"🔒 **Ticket'ai uždaryti:** `{stats['closed']}`\n"
+            f"⭐ **Atsiliepimai:** `{total_reps}`\n\n"
+            f"**📦 Sandėlis:**\n{stock_info}"
+        ),
+        color=MAIN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command()
+async def ask(ctx, *, question: str):
+    async with ctx.typing():
+        await asyncio.sleep(1)
+    result = get_ai_response(question)
+    if result:
+        embed = discord.Embed(
+            title=result["title"], description=result["desc"], color=MAIN_COLOR
+        )
+    else:
+        embed = discord.Embed(
+            title="🤖 LT MARKET Asistantas",
+            description=AI_FALLBACK,
+            color=MAIN_COLOR
+        )
+    embed.set_footer(text=FOOTER)
+    await ctx.reply(embed=embed, mention_author=False)
+
+
+# ==================================================
+# SLASH KOMANDOS
+# ==================================================
+@bot.tree.command(name="panel", description="Atidaryti LT MARKET ticket panelį")
+@app_commands.checks.has_permissions(manage_channels=True)
+async def slash_panel(interaction: discord.Interaction):
+    await interaction.response.send_message(embed=build_panel_embed(), view=TicketPanel())
+
+
+@slash_panel.error
+async def slash_panel_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    await interaction.response.send_message("❌ Neturite teisių naudoti šią komandą.", ephemeral=True)
+
+
+@bot.tree.command(name="buy", description="Nusipirkti produktą iš balanso")
+@app_commands.describe(product="Kategorija: užsisakyti / keitykla / pasikeisti")
+async def slash_buy(interaction: discord.Interaction, product: str):
+    await interaction.response.defer(ephemeral=True)
+
+    key   = product.lower().strip()
+    stock = products.get(key)
+
+    if stock is None:
+        available = ", ".join(f"`{k}`" for k in products.keys())
+        return await interaction.followup.send(
+            f"❌ Kategorija `{key}` nerasta.\n📦 **Galimos kategorijos:** {available}",
+            ephemeral=True
+        )
+    if not stock:
+        return await interaction.followup.send(
+            f"❌ Kategorija `{key}` šiuo metu **tuščia**. Bandykite vėliau.",
+            ephemeral=True
+        )
+
+    balance = balances.get(interaction.user.id, 0.0)
+    if balance < BUY_PRICE:
+        return await interaction.followup.send(
+            f"❌ **Nepakanka balanso.**\n"
+            f"💰 Jūsų balansas: `{balance:.2f} €`\n"
+            f"💲 Kaina: `{BUY_PRICE:.2f} €`",
+            ephemeral=True
+        )
+
+    item = random.choice(stock)
+    stock.remove(item)
+    balances[interaction.user.id] = balance - BUY_PRICE
+    stats["total_sales"] += 1
+    stats["delivered"]   += 1
+    order_id = random.randint(1000000, 9999999)
+
+    dm_ok = True
+    try:
+        dm_embed = discord.Embed(
+            title="✅ Pirkimas sėkmingas!",
+            description=(
+                f"**Užsakymo nr:** `#{order_id}`\n"
+                f"**Kategorija:** `{key}`\n\n"
+                f"**Jūsų produktas:**\n```{item}```\n\n"
+                "🙏 Ačiū, kad pirkote **LT MARKET**!"
+            ),
+            color=SUCCESS_COLOR
+        )
+        dm_embed.set_footer(text=FOOTER)
+        await interaction.user.send(embed=dm_embed)
+    except Exception:
+        dm_ok = False
+
+    await interaction.followup.send(
+        f"✅ Pirkimas sėkmingas! "
+        + ("Produktas išsiųstas į DM." if dm_ok else "⚠️ DM nepavyko — patikrinkite privatumą.") + "\n"
+        f"🧾 Užsakymo nr: `#{order_id}`",
+        ephemeral=True
+    )
+    await log_action(interaction.guild, "🛒 /buy pardavimas",
+                     f"**Vartotojas:** {interaction.user.mention}\n"
+                     f"**Kategorija:** `{key}`\n"
+                     f"**Suma:** `{BUY_PRICE:.2f} €`\n"
+                     f"**Užsakymo nr:** `#{order_id}`",
+                     SUCCESS_COLOR)
+    print(f"[BUY] #{order_id} → {interaction.user} ({key})")
+
+
+# ==================================================
+# ON READY
+# ==================================================
+@bot.event
+async def on_ready():
+    bot.add_view(TicketPanel())
+    bot.add_view(TicketButtons())
+    bot.add_view(PaymentView())
+    bot.add_view(ConfirmPaymentView())
+    guild = discord.Object(id=GUILD_ID)
+    bot.tree.copy_global_to(guild=guild)
+    try:
+        await bot.tree.sync(guild=guild)
+        print("[READY] Slash komandos užregistruotos (guild)")
+    except discord.Forbidden:
+        await bot.tree.sync()
+        print("[READY] Slash komandos užregistruotos (global)")
+    print(f"[READY] Botas prisijungė: {bot.user}")
+    print(f"[READY] Serveriai: {len(bot.guilds)}")
+
+
+bot.run(TOKEN)
