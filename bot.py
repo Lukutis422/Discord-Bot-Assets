@@ -34,8 +34,9 @@ DANGER_COLOR  = discord.Color.from_rgb(220, 50, 50)
 WARN_COLOR    = discord.Color.from_rgb(255, 165, 0)
 FOOTER        = "LT MARKET | Saugūs sandoriai"
 
-REP_COOLDOWN = 86400   # 24 valandos
-AI_COOLDOWN  = 10      # 10 sekundžių
+REP_COOLDOWN       = 86400   # 24 valandos
+AI_COOLDOWN        = 10      # 10 sekundžių
+LOW_STOCK_THRESHOLD = 3      # Perspėjimas kai lieka mažiau nei X produktų
 
 # ==================================================
 # SANDĖLIS
@@ -61,6 +62,7 @@ balances      = {}   # user_id -> float
 rep_cooldowns = {}   # user_id -> timestamp
 ai_cooldowns  = {}   # user_id -> timestamp
 total_reps    = 0
+giveaways     = {}   # message_id -> {channel_id, prize, end_time, participants, ended}
 
 bot_stats = {
     "tickets_created": 0,
@@ -236,6 +238,32 @@ def build_panel_embed():
     )
     embed.set_footer(text=FOOTER)
     return embed
+
+
+# ==================================================
+# SANDĖLIO PERSPĖJIMAS
+# ==================================================
+async def check_low_stock(guild: discord.Guild, kategorija: str):
+    stock = products.get(kategorija, [])
+    if len(stock) < LOW_STOCK_THRESHOLD:
+        ch = guild.get_channel(LOG_CHANNEL_ID)
+        if not ch:
+            return
+        staff = guild.get_role(STAFF_ROLE_ID)
+        embed = discord.Embed(
+            title="⚠️ Sandėlio perspėjimas!",
+            description=(
+                f"📦 **Kategorija:** `{kategorija}`\n"
+                f"🔢 **Liko:** `{len(stock)}` vnt.\n\n"
+                f"Papildykite sandėlį naudodami:\n"
+                f"`!addstock {kategorija} <produktas>`"
+            ),
+            color=WARN_COLOR
+        )
+        embed.set_footer(text=FOOTER)
+        mention = staff.mention if staff else ""
+        await ch.send(content=f"⚠️ {mention}", embed=embed)
+        print(f"[LOW STOCK] '{kategorija}' — liko {len(stock)} vnt.")
 
 
 # ==================================================
@@ -463,6 +491,7 @@ class ConfirmPaymentView(discord.ui.View):
         data["status"] = "delivered"
         bot_stats["delivered"] += 1
         bot_stats["total_sales"] += 1
+        asyncio.create_task(check_low_stock(interaction.guild, category))
 
         user = interaction.guild.get_member(data["user_id"])
         dm_ok = True
@@ -1041,6 +1070,177 @@ async def ask(ctx, *, question: str):
         )
     embed.set_footer(text=FOOTER)
     await ctx.reply(embed=embed, mention_author=False)
+
+
+# ==================================================
+# GIVEAWAY SISTEMA
+# ==================================================
+def build_giveaway_embed(prize: str, end_time: float, participants: set, ended: bool = False, winner: discord.Member | None = None):
+    remaining = max(0, int(end_time - time.time()))
+    hours, rem = divmod(remaining, 3600)
+    minutes, seconds = divmod(rem, 60)
+
+    if ended:
+        title = "🎊 GIVEAWAY BAIGTAS!"
+        if winner:
+            desc = (
+                f"🏆 **Laimėtojas:** {winner.mention}\n\n"
+                f"🎁 **Prizas:** {prize}\n"
+                f"👥 **Dalyvavo:** `{len(participants)}` žmonių"
+            )
+        else:
+            desc = f"😔 **Niekas nedalyvavo.** Prizas: {prize}"
+        color = discord.Color.gold()
+    else:
+        if hours > 0:
+            time_str = f"{hours}h {minutes}m {seconds}s"
+        elif minutes > 0:
+            time_str = f"{minutes}m {seconds}s"
+        else:
+            time_str = f"{seconds}s"
+        title = "🎉 GIVEAWAY!"
+        desc = (
+            f"🎁 **Prizas:** {prize}\n"
+            f"⏳ **Liko laiko:** `{time_str}`\n"
+            f"👥 **Dalyviai:** `{len(participants)}`\n\n"
+            "Spausk mygtuką žemiau, kad dalyvauti!"
+        )
+        color = discord.Color.gold()
+
+    embed = discord.Embed(title=title, description=desc, color=color)
+    embed.set_footer(text=FOOTER)
+    return embed
+
+
+class GiveawayView(discord.ui.View):
+    def __init__(self, message_id: int):
+        super().__init__(timeout=None)
+        self.message_id = message_id
+
+    @discord.ui.button(label="🎉 Dalyvauti", style=discord.ButtonStyle.success, custom_id="giveaway:join")
+    async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
+        data = giveaways.get(self.message_id)
+        if not data or data["ended"]:
+            return await interaction.response.send_message("⏰ Šis giveaway jau baigtas.", ephemeral=True)
+        uid = interaction.user.id
+        if uid in data["participants"]:
+            data["participants"].discard(uid)
+            await interaction.response.send_message("↩️ Išregistruotas iš giveaway.", ephemeral=True)
+        else:
+            data["participants"].add(uid)
+            await interaction.response.send_message("✅ Dalyvauji giveaway! Sėkmės!", ephemeral=True)
+        try:
+            msg = await interaction.channel.fetch_message(self.message_id)
+            await msg.edit(embed=build_giveaway_embed(
+                data["prize"], data["end_time"], data["participants"]
+            ))
+        except Exception:
+            pass
+
+
+async def run_giveaway(channel: discord.TextChannel, message_id: int):
+    data = giveaways.get(message_id)
+    if not data:
+        return
+
+    while time.time() < data["end_time"] and not data.get("force_end"):
+        await asyncio.sleep(5)
+        if not giveaways.get(message_id):
+            return
+        try:
+            msg = await channel.fetch_message(message_id)
+            await msg.edit(embed=build_giveaway_embed(
+                data["prize"], data["end_time"], data["participants"]
+            ))
+        except Exception:
+            return
+
+    data["ended"] = True
+    participants = list(data["participants"])
+    winner = None
+    if participants:
+        guild = channel.guild
+        winner = guild.get_member(random.choice(participants))
+
+    try:
+        msg = await channel.fetch_message(message_id)
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(label="🎉 Giveaway baigtas", style=discord.ButtonStyle.secondary, disabled=True))
+        await msg.edit(embed=build_giveaway_embed(data["prize"], data["end_time"], data["participants"], ended=True, winner=winner), view=view)
+    except Exception:
+        pass
+
+    if winner:
+        await channel.send(f"🎊 Sveikiname {winner.mention}! Laimėjai **{data['prize']}**! Susisiekite su staff.")
+    else:
+        await channel.send("😔 Niekas nedalyvavo giveaway. Geriau sekantį kartą!")
+
+    giveaways.pop(message_id, None)
+    print(f"[GIVEAWAY] Baigtas — prizas: {data['prize']}, laimėtojas: {winner}")
+
+
+@bot.command(name="giveaway", aliases=["ga"])
+async def start_giveaway(ctx, trukmė: int, *, prizas: str):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali paleisti giveaway.", delete_after=5)
+    if trukmė < 10 or trukmė > 86400:
+        return await ctx.send("❌ Trukmė turi būti nuo 10 sekundžių iki 24 valandų.", delete_after=5)
+
+    end_time = time.time() + trukmė
+    placeholder_id = 0
+    view_placeholder = GiveawayView(placeholder_id)
+
+    embed = build_giveaway_embed(prizas, end_time, set())
+    msg = await ctx.send(embed=embed, view=view_placeholder)
+
+    giveaways[msg.id] = {
+        "channel_id":  ctx.channel.id,
+        "prize":       prizas,
+        "end_time":    end_time,
+        "participants": set(),
+        "ended":       False,
+        "force_end":   False,
+    }
+
+    real_view = GiveawayView(msg.id)
+    await msg.edit(view=real_view)
+
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+
+    asyncio.create_task(run_giveaway(ctx.channel, msg.id))
+    print(f"[GIVEAWAY] Pradėtas — prizas: {prizas}, trukmė: {trukmė}s")
+
+
+@bot.command(name="gend")
+async def end_giveaway(ctx):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali baigti giveaway.", delete_after=5)
+    active = [(mid, d) for mid, d in giveaways.items() if d["channel_id"] == ctx.channel.id and not d["ended"]]
+    if not active:
+        return await ctx.send("❌ Šiame kanale nėra aktyvaus giveaway.", delete_after=5)
+    mid, data = active[0]
+    data["force_end"] = True
+    data["end_time"]  = time.time()
+    await ctx.send("⏭️ Giveaway baigiamas...", delete_after=3)
+
+
+@bot.command(name="greroll")
+async def reroll_giveaway(ctx, message_id: int = None):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali reroll.", delete_after=5)
+    if not message_id:
+        return await ctx.send("❌ Nurodykite giveaway žinutės ID: `!greroll <message_id>`", delete_after=8)
+    data = giveaways.get(message_id)
+    if not data and message_id not in giveaways:
+        return await ctx.send("❌ Giveaway su tokiu ID nerastas.", delete_after=5)
+    participants = list(data["participants"]) if data else []
+    if not participants:
+        return await ctx.send("❌ Nebuvo dalyvių — reroll neįmanomas.", delete_after=5)
+    winner = ctx.guild.get_member(random.choice(participants))
+    await ctx.send(f"🔄 **Reroll!** Naujas laimėtojas: {winner.mention if winner else 'Nežinomas'}! 🎊")
 
 
 # ==================================================
