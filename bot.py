@@ -6,6 +6,7 @@ import os
 import random
 import asyncio
 import time
+import io
 
 load_dotenv()
 TOKEN = os.getenv("TOKEN")
@@ -238,6 +239,67 @@ def build_panel_embed():
 
 
 # ==================================================
+# TRANSCRIPT PAGALBINĖ FUNKCIJA
+# ==================================================
+async def send_transcript(channel: discord.TextChannel, user: discord.Member | None, guild: discord.Guild, data: dict | None):
+    lines = []
+    lines.append(f"=== LT MARKET | Ticket Transcript ===")
+    lines.append(f"Kanalas: #{channel.name}")
+    if data:
+        lines.append(f"Užsakymo nr: #{data.get('order_id', 'N/A')}")
+        lines.append(f"Kategorija: {data.get('product', 'N/A')}")
+        lines.append(f"Apmokėjimo būdas: {data.get('payment_method', 'Nenurodyta')}")
+        lines.append(f"Būsena: {data.get('status', 'N/A')}")
+        lines.append(f"Apsiėmė: {data.get('claimed_by', 'Niekas')}")
+    lines.append("=" * 40)
+    lines.append("")
+
+    try:
+        async for msg in channel.history(limit=500, oldest_first=True):
+            ts = msg.created_at.strftime("%Y-%m-%d %H:%M:%S")
+            content = msg.content or ""
+            attachments = " ".join(f"[Prisegtas failas: {a.filename}]" for a in msg.attachments)
+            embeds_text = f" [Embed: {msg.embeds[0].title}]" if msg.embeds else ""
+            lines.append(f"[{ts}] {msg.author.display_name}: {content}{attachments}{embeds_text}")
+    except Exception as e:
+        lines.append(f"[Klaida skaitant žinutes: {e}]")
+
+    transcript_text = "\n".join(lines)
+    file_bytes = io.BytesIO(transcript_text.encode("utf-8"))
+    filename = f"transcript-{channel.name}.txt"
+
+    if user:
+        try:
+            file_bytes.seek(0)
+            dm_embed = discord.Embed(
+                title="📋 Ticket'o Transcript",
+                description=(
+                    f"Jūsų ticket'o **#{channel.name}** pokalbio istorija.\n\n"
+                    "Saugokite šį failą kaip įrodymą."
+                ),
+                color=MAIN_COLOR
+            )
+            dm_embed.set_footer(text=FOOTER)
+            await user.send(embed=dm_embed, file=discord.File(file_bytes, filename=filename))
+        except Exception:
+            pass
+
+    log_ch = guild.get_channel(LOG_CHANNEL_ID)
+    if log_ch:
+        try:
+            file_bytes.seek(0)
+            log_embed = discord.Embed(
+                title="📋 Ticket Transcript išsaugotas",
+                description=f"**Kanalas:** #{channel.name}\n**Vartotojas:** {user.mention if user else 'Nežinomas'}",
+                color=MAIN_COLOR
+            )
+            log_embed.set_footer(text=FOOTER)
+            await log_ch.send(embed=log_embed, file=discord.File(file_bytes, filename=filename))
+        except Exception:
+            pass
+
+
+# ==================================================
 # CLOSE CONFIRM VIEW
 # ==================================================
 class CloseConfirmView(discord.ui.View):
@@ -250,10 +312,13 @@ class CloseConfirmView(discord.ui.View):
             return await interaction.response.send_message("❌ Tik staff gali uždaryti.", ephemeral=True)
         channel_id = interaction.channel.id
         data = tickets.pop(channel_id, None)
+        user = None
         if data:
             user_tickets.pop(data["user_id"], None)
             bot_stats["closed"] += 1
-        await interaction.response.send_message("🔒 Uždaroma...")
+            user = interaction.guild.get_member(data["user_id"])
+        await interaction.response.send_message("🔒 Transcript siunčiamas ir kanalas uždaromas...")
+        await send_transcript(interaction.channel, user, interaction.guild, data)
         await log_action(interaction.guild, "🔒 Ticket uždarytas",
                          f"**Kanalas:** {interaction.channel.name}\n**Uždarytas:** {interaction.user.mention}",
                          DANGER_COLOR)
@@ -448,6 +513,7 @@ class ConfirmPaymentView(discord.ui.View):
         if removed:
             user_tickets.pop(removed["user_id"], None)
         try:
+            await send_transcript(interaction.channel, user, interaction.guild, data)
             await interaction.channel.delete()
         except Exception:
             pass
@@ -811,6 +877,130 @@ async def removebal(ctx, member: discord.Member, amount: float):
     await log_action(ctx.guild, "💰 Balansas sumažintas",
                      f"**Vartotojas:** {member.mention}\n**Suma:** -{amount:.2f} €\n"
                      f"**Staff:** {ctx.author.mention}")
+
+
+# ==================================================
+# SANDĖLIO VALDYMAS
+# ==================================================
+@bot.command(name="addstock")
+async def addstock(ctx, kategorija: str, *, item: str):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    key = kategorija.lower().strip()
+    if key not in products:
+        available = ", ".join(f"`{k}`" for k in products.keys())
+        return await ctx.send(f"❌ Kategorija `{key}` nerasta. Galimos: {available}", delete_after=8)
+    products[key].append(item)
+    embed = discord.Embed(
+        title="✅ Produktas pridėtas",
+        description=(
+            f"📦 **Kategorija:** `{key}`\n"
+            f"📝 **Produktas:** `{item}`\n"
+            f"📊 **Iš viso sandėlyje:** `{len(products[key])}` vnt."
+        ),
+        color=SUCCESS_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+    await log_action(ctx.guild, "📦 Sandėlis papildytas",
+                     f"**Kategorija:** `{key}`\n**Produktas:** `{item}`\n**Staff:** {ctx.author.mention}",
+                     SUCCESS_COLOR)
+    print(f"[STOCK] +1 į '{key}' — {ctx.author}")
+
+
+@bot.command(name="viewstock")
+async def viewstock(ctx, kategorija: str = None):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+
+    if kategorija:
+        key = kategorija.lower().strip()
+        if key not in products:
+            available = ", ".join(f"`{k}`" for k in products.keys())
+            return await ctx.send(f"❌ Kategorija `{key}` nerasta. Galimos: {available}", delete_after=8)
+        stock = products[key]
+        if not stock:
+            desc = f"📭 Kategorija `{key}` yra **tuščia**."
+        else:
+            items_list = "\n".join(f"`{i+1}.` `{item}`" for i, item in enumerate(stock))
+            desc = f"📦 **{key.capitalize()}** — `{len(stock)}` vnt.\n\n{items_list}"
+        embed = discord.Embed(title=f"📦 Sandėlis — {key.capitalize()}", description=desc, color=MAIN_COLOR)
+    else:
+        lines = []
+        for k, v in products.items():
+            if v:
+                items_preview = "\n".join(f"  `{i+1}.` `{item}`" for i, item in enumerate(v))
+                lines.append(f"**{k.capitalize()}** — `{len(v)}` vnt.\n{items_preview}")
+            else:
+                lines.append(f"**{k.capitalize()}** — 📭 Tuščia")
+        embed = discord.Embed(
+            title="📦 Pilnas Sandėlis",
+            description="\n\n".join(lines) if lines else "Sandėlis tuščias.",
+            color=MAIN_COLOR
+        )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+
+
+@bot.command(name="removestock")
+async def removestock(ctx, kategorija: str, numeris: int):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    key = kategorija.lower().strip()
+    if key not in products:
+        available = ", ".join(f"`{k}`" for k in products.keys())
+        return await ctx.send(f"❌ Kategorija `{key}` nerasta. Galimos: {available}", delete_after=8)
+    stock = products[key]
+    if not stock:
+        return await ctx.send(f"❌ Kategorija `{key}` jau tuščia.", delete_after=5)
+    if numeris < 1 or numeris > len(stock):
+        return await ctx.send(f"❌ Neteisinga eilės numeris. Sandėlyje `{len(stock)}` produktų.", delete_after=5)
+    removed_item = stock.pop(numeris - 1)
+    embed = discord.Embed(
+        title="🗑️ Produktas pašalintas",
+        description=(
+            f"📦 **Kategorija:** `{key}`\n"
+            f"📝 **Pašalintas:** `{removed_item}`\n"
+            f"📊 **Liko sandėlyje:** `{len(stock)}` vnt."
+        ),
+        color=WARN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "🗑️ Produktas pašalintas iš sandėlio",
+                     f"**Kategorija:** `{key}`\n**Produktas:** `{removed_item}`\n**Staff:** {ctx.author.mention}",
+                     WARN_COLOR)
+    print(f"[STOCK] -1 iš '{key}' — {ctx.author}")
+
+
+@bot.command(name="clearstock")
+async def clearstock(ctx, kategorija: str):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    key = kategorija.lower().strip()
+    if key not in products:
+        available = ", ".join(f"`{k}`" for k in products.keys())
+        return await ctx.send(f"❌ Kategorija `{key}` nerasta. Galimos: {available}", delete_after=8)
+    count = len(products[key])
+    products[key].clear()
+    embed = discord.Embed(
+        title="🗑️ Sandėlis išvalytas",
+        description=f"**Kategorija:** `{key}`\n**Ištrinta:** `{count}` produktų.",
+        color=DANGER_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "🗑️ Kategorija išvalyta",
+                     f"**Kategorija:** `{key}`\n**Ištrinta:** `{count}` vnt.\n**Staff:** {ctx.author.mention}",
+                     DANGER_COLOR)
 
 
 @bot.command(name="stats")
