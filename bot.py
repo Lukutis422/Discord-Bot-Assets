@@ -34,9 +34,11 @@ DANGER_COLOR  = discord.Color.from_rgb(220, 50, 50)
 WARN_COLOR    = discord.Color.from_rgb(255, 165, 0)
 FOOTER        = "LT MARKET | Saugūs sandoriai"
 
-REP_COOLDOWN       = 86400   # 24 valandos
-AI_COOLDOWN        = 10      # 10 sekundžių
-LOW_STOCK_THRESHOLD = 3      # Perspėjimas kai lieka mažiau nei X produktų
+REP_COOLDOWN        = 86400   # 24 valandos
+AI_COOLDOWN         = 10      # 10 sekundžių
+LOW_STOCK_THRESHOLD = 3       # Perspėjimas kai lieka mažiau nei X produktų
+TICKET_DAILY_LIMIT  = 3       # Max ticket'ų per dieną vienam vartotojui
+TICKET_INACTIVE_HOURS = 2     # Auto-close po X valandų neaktyvumo
 
 # ==================================================
 # SANDĖLIS
@@ -63,7 +65,11 @@ rep_cooldowns = {}   # user_id -> timestamp
 ai_cooldowns  = {}   # user_id -> timestamp
 total_reps    = 0
 giveaways     = {}   # message_id -> {channel_id, prize, end_time, participants, ended}
-ratings       = []   # list of {user_id, stars, order_id, comment}
+ratings          = []   # list of {user_id, stars, order_id}
+blacklist        = {}   # user_id -> {reason, by, timestamp}
+purchase_history = {}   # user_id -> [{order_id, product, time, price}]
+ticket_spam      = {}   # user_id -> [timestamps of today's tickets]
+ticket_last_msg  = {}   # channel_id -> timestamp of last message
 
 bot_stats = {
     "tickets_created": 0,
@@ -591,6 +597,12 @@ class ConfirmPaymentView(discord.ui.View):
         asyncio.create_task(check_low_stock(interaction.guild, category))
 
         user = interaction.guild.get_member(data["user_id"])
+        purchase_history.setdefault(data["user_id"], []).append({
+            "order_id": data["order_id"],
+            "product":  category,
+            "time":     time.time(),
+            "price":    BUY_PRICE,
+        })
         dm_ok = True
         try:
             dm_embed = discord.Embed(
@@ -749,13 +761,45 @@ class TicketSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction):
-        if interaction.user.id in user_tickets:
-            ch = interaction.guild.get_channel(user_tickets[interaction.user.id])
+        uid = interaction.user.id
+
+        if uid in blacklist:
+            entry = blacklist[uid]
+            reason = entry.get("reason", "Nenurodytas")
+            embed = discord.Embed(
+                title="🚫 Esate užblokuotas",
+                description=(
+                    f"Jūs esate **blacklist'e** ir negalite kurti ticket'ų.\n\n"
+                    f"**Priežastis:** {reason}\n\n"
+                    "Dėl klaidų susisiekite su serverio administracija."
+                ),
+                color=DANGER_COLOR
+            )
+            embed.set_footer(text=FOOTER)
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        now = time.time()
+        today_start = now - (now % 86400)
+        spam_times = [t for t in ticket_spam.get(uid, []) if t >= today_start]
+        if len(spam_times) >= TICKET_DAILY_LIMIT:
+            embed = discord.Embed(
+                title="⏳ Per daug ticket'ų",
+                description=(
+                    f"Šiandien jau sukūrėte **{TICKET_DAILY_LIMIT}** ticket'ų.\n"
+                    "Palaukite iki rytojaus arba kreipkitės į staff tiesiogiai."
+                ),
+                color=WARN_COLOR
+            )
+            embed.set_footer(text=FOOTER)
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        if uid in user_tickets:
+            ch = interaction.guild.get_channel(user_tickets[uid])
             if ch:
                 return await interaction.response.send_message(
                     f"❌ Jau turi atidarytą ticket'ą: {ch.mention}", ephemeral=True
                 )
-            del user_tickets[interaction.user.id]
+            del user_tickets[uid]
 
         await interaction.response.defer(ephemeral=True)
 
@@ -776,14 +820,16 @@ class TicketSelect(discord.ui.Select):
         )
 
         tickets[channel.id] = {
-            "user_id":        interaction.user.id,
+            "user_id":        uid,
             "product":        category_key,
             "order_id":       order_id,
             "claimed_by":     None,
             "status":         "pending",
             "payment_method": None,
         }
-        user_tickets[interaction.user.id] = channel.id
+        user_tickets[uid] = channel.id
+        ticket_last_msg[channel.id] = time.time()
+        ticket_spam.setdefault(uid, []).append(time.time())
         bot_stats["tickets_created"] += 1
 
         embed = discord.Embed(
@@ -1428,6 +1474,245 @@ async def slash_buy(interaction: discord.Interaction, product: str):
 
 
 # ==================================================
+# BLACKLIST KOMANDOS
+# ==================================================
+@bot.command(name="blacklist")
+async def cmd_blacklist(ctx, member: discord.Member = None, *, reason: str = "Nenurodytas"):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    if not member:
+        return await ctx.send("❌ Nurodykite vartotoją: `!blacklist @vartotojas [priežastis]`", delete_after=8)
+    if member.id in blacklist:
+        return await ctx.send(f"⚠️ **{member.display_name}** jau blacklist'e.", delete_after=6)
+    blacklist[member.id] = {"reason": reason, "by": ctx.author.id, "timestamp": time.time()}
+    embed = discord.Embed(
+        title="🚫 Vartotojas užblokuotas",
+        description=(
+            f"**Vartotojas:** {member.mention}\n"
+            f"**Priežastis:** {reason}\n"
+            f"**Užblokavo:** {ctx.author.mention}"
+        ),
+        color=DANGER_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "🚫 Blacklist", f"**Vartotojas:** {member.mention}\n**Priežastis:** {reason}\n**Staff:** {ctx.author.mention}", DANGER_COLOR)
+    try:
+        dm_embed = discord.Embed(
+            title="🚫 Užblokuotas — LT MARKET",
+            description=f"Jūs buvote įtrauktas į **blacklist'ą**.\n\n**Priežastis:** {reason}\n\nDėl klaidų kreipkitės į administraciją.",
+            color=DANGER_COLOR
+        )
+        dm_embed.set_footer(text=FOOTER)
+        await member.send(embed=dm_embed)
+    except Exception:
+        pass
+
+
+@bot.command(name="unblacklist")
+async def cmd_unblacklist(ctx, member: discord.Member = None):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    if not member:
+        return await ctx.send("❌ Nurodykite vartotoją: `!unblacklist @vartotojas`", delete_after=8)
+    if member.id not in blacklist:
+        return await ctx.send(f"⚠️ **{member.display_name}** nėra blacklist'e.", delete_after=6)
+    blacklist.pop(member.id)
+    embed = discord.Embed(
+        title="✅ Vartotojas atblokuotas",
+        description=f"**Vartotojas:** {member.mention}\n**Atblokavo:** {ctx.author.mention}",
+        color=SUCCESS_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "✅ Unblacklist", f"**Vartotojas:** {member.mention}\n**Staff:** {ctx.author.mention}", SUCCESS_COLOR)
+
+
+@bot.command(name="bans")
+async def cmd_bans(ctx):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    if not blacklist:
+        return await ctx.send("✅ Blacklist'as tuščias.", delete_after=6)
+    lines = []
+    for uid, entry in blacklist.items():
+        member = ctx.guild.get_member(uid)
+        name = member.mention if member else f"`{uid}`"
+        lines.append(f"• {name} — {entry.get('reason','—')}")
+    embed = discord.Embed(
+        title=f"🚫 Blacklist ({len(blacklist)} vartotojai)",
+        description="\n".join(lines),
+        color=DANGER_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# PIRKIMŲ ISTORIJA
+# ==================================================
+@bot.command(name="history")
+async def cmd_history(ctx, member: discord.Member = None):
+    if not is_staff(ctx.author) and member and member != ctx.author:
+        return await ctx.send("❌ Tik staff gali matyti kitų istoriją.", delete_after=5)
+    target = member or ctx.author
+    history = purchase_history.get(target.id, [])
+    if not history:
+        return await ctx.send(f"📭 **{target.display_name}** neturi pirkimų istorijos.", delete_after=8)
+    lines = []
+    for entry in reversed(history[-10:]):
+        ts = int(entry["time"])
+        lines.append(
+            f"• `#{entry['order_id']}` — **{entry['product'].capitalize()}** — `{entry['price']:.2f} €` — <t:{ts}:R>"
+        )
+    embed = discord.Embed(
+        title=f"🧾 Pirkimų istorija — {target.display_name}",
+        description="\n".join(lines) + (f"\n\n*Rodoma paskutiniai {min(10, len(history))} iš {len(history)}*" if len(history) > 1 else ""),
+        color=MAIN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# VARTOTOJO INFO
+# ==================================================
+@bot.command(name="userinfo")
+async def cmd_userinfo(ctx, member: discord.Member = None):
+    if not is_staff(ctx.author) and member and member != ctx.author:
+        return await ctx.send("❌ Tik staff gali matyti kitų info.", delete_after=5)
+    target = member or ctx.author
+    bal = balances.get(target.id, 0.0)
+    hist = purchase_history.get(target.id, [])
+    bl = blacklist.get(target.id)
+    user_ratings = [r for r in ratings if r["user_id"] == target.id]
+    avg = sum(r["stars"] for r in user_ratings) / len(user_ratings) if user_ratings else None
+    stars_bar = ("⭐" * round(avg) + "☆" * (5 - round(avg))) if avg else "—"
+
+    embed = discord.Embed(
+        title=f"👤 Vartotojo info — {target.display_name}",
+        color=DANGER_COLOR if bl else MAIN_COLOR
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    embed.add_field(name="💰 Balansas", value=f"`{bal:.2f} €`", inline=True)
+    embed.add_field(name="📦 Pirkimai", value=f"`{len(hist)}`", inline=True)
+    embed.add_field(name="⭐ Vertinimai", value=f"{stars_bar} `{avg:.1f}/5`" if avg else "—", inline=True)
+    embed.add_field(name="🚫 Blacklist", value=f"**Taip** — {bl['reason']}" if bl else "Ne", inline=False)
+    embed.add_field(name="📅 Pasijungė", value=f"<t:{int(target.joined_at.timestamp())}:R>" if target.joined_at else "—", inline=True)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# ON MESSAGE — ticket neaktyvumo sekimas
+# ==================================================
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        await bot.process_commands(message)
+        return
+    if message.channel.id in tickets:
+        ticket_last_msg[message.channel.id] = time.time()
+    await bot.process_commands(message)
+
+
+# ==================================================
+# AUTO-CLOSE NEAKTYVŪS TICKET'AI
+# ==================================================
+async def auto_close_inactive():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        now = time.time()
+        limit = TICKET_INACTIVE_HOURS * 3600
+        to_close = []
+        for ch_id, last_t in list(ticket_last_msg.items()):
+            if now - last_t >= limit and ch_id in tickets:
+                to_close.append(ch_id)
+
+        for ch_id in to_close:
+            data = tickets.get(ch_id)
+            if not data or data.get("status") == "delivered":
+                ticket_last_msg.pop(ch_id, None)
+                continue
+            guild = bot.get_guild(GUILD_ID)
+            if not guild:
+                continue
+            channel = guild.get_channel(ch_id)
+            if not channel:
+                tickets.pop(ch_id, None)
+                ticket_last_msg.pop(ch_id, None)
+                continue
+            user = guild.get_member(data["user_id"])
+            warn_embed = discord.Embed(
+                title="⏰ Ticket neaktyvus",
+                description=(
+                    f"Šis ticket'as buvo neaktyvus **{TICKET_INACTIVE_HOURS} val.**\n"
+                    "Kanalas bus **automatiškai uždarytas** po 60 sekundžių.\n\n"
+                    "Jei vis dar reikia pagalbos — parašykite žinutę dabar."
+                ),
+                color=WARN_COLOR
+            )
+            warn_embed.set_footer(text=FOOTER)
+            try:
+                await channel.send(content=user.mention if user else "", embed=warn_embed)
+            except Exception:
+                pass
+            ticket_last_msg[ch_id] = now + 3600
+            await asyncio.sleep(60)
+            if ch_id not in tickets:
+                continue
+            still_data = tickets.pop(ch_id, None)
+            if still_data:
+                user_tickets.pop(still_data["user_id"], None)
+                bot_stats["closed"] += 1
+                u = guild.get_member(still_data["user_id"])
+                await send_transcript(channel, u, guild, still_data)
+                await log_action(guild, "⏰ Auto-close (neaktyvus)",
+                                 f"**Kanalas:** {channel.name}\n**Vartotojas:** {u.mention if u else still_data['user_id']}",
+                                 WARN_COLOR)
+            ticket_last_msg.pop(ch_id, None)
+            try:
+                await channel.delete()
+            except Exception:
+                pass
+
+        await asyncio.sleep(300)  # Tikrina kas 5 min
+
+
+# ==================================================
+# WELCOME DM
+# ==================================================
+@bot.event
+async def on_member_join(member: discord.Member):
+    if member.guild.id != GUILD_ID:
+        return
+    try:
+        embed = discord.Embed(
+            title=f"👋 Sveiki atvykę į LT MARKET!",
+            description=(
+                f"Sveikas, **{member.display_name}**! 🎉\n\n"
+                "Esame saugaus kriptovaliutų ir skaitmeninių prekių serveris.\n\n"
+                "**📌 Kaip pirkti:**\n"
+                "1️⃣ Eikite į `#panel` kanalą\n"
+                "2️⃣ Pasirinkite prekės kategoriją\n"
+                "3️⃣ Ticket'as atsidarys — tada pasirinkite mokėjimą\n"
+                "4️⃣ Gavę produktą — įvertinkite paslaugą ⭐\n\n"
+                "**💳 Priimami mokėjimai:**\n"
+                "• PayPal | Banko pervedimai | LTC | Solana\n\n"
+                "**❓ Klausimai?**\n"
+                "Atidarykite ticket'ą arba parašykite į pagalbos kanalą.\n\n"
+                "*Ačiū, kad esate su mumis!* 🙏"
+            ),
+            color=MAIN_COLOR
+        )
+        embed.set_footer(text=FOOTER)
+        embed.set_thumbnail(url=member.guild.icon.url if member.guild.icon else None)
+        await member.send(embed=embed)
+    except Exception:
+        pass
+
+
+# ==================================================
 # ON READY
 # ==================================================
 @bot.event
@@ -1444,6 +1729,7 @@ async def on_ready():
     except discord.Forbidden:
         await bot.tree.sync()
         print("[READY] Slash komandos užregistruotos (global)")
+    bot.loop.create_task(auto_close_inactive())
     print(f"[READY] Botas prisijungė: {bot.user}")
     print(f"[READY] Serveriai: {len(bot.guilds)}")
 
