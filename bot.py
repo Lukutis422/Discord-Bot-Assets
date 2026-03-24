@@ -63,6 +63,7 @@ rep_cooldowns = {}   # user_id -> timestamp
 ai_cooldowns  = {}   # user_id -> timestamp
 total_reps    = 0
 giveaways     = {}   # message_id -> {channel_id, prize, end_time, participants, ended}
+ratings       = []   # list of {user_id, stars, order_id, comment}
 
 bot_stats = {
     "tickets_created": 0,
@@ -328,6 +329,100 @@ async def send_transcript(channel: discord.TextChannel, user: discord.Member | N
 
 
 # ==================================================
+# TICKET VERTINIMO SISTEMA
+# ==================================================
+STAR_LABELS = {1: "😞 Labai blogai", 2: "😕 Blogai", 3: "😐 Normaliai", 4: "😊 Gerai", 5: "🤩 Puikiai"}
+STAR_COLORS = {1: DANGER_COLOR, 2: WARN_COLOR, 3: discord.Color.light_grey(), 4: SUCCESS_COLOR, 5: discord.Color.gold()}
+
+
+class RatingView(discord.ui.View):
+    def __init__(self, guild_id: int, order_id: int, user_id: int):
+        super().__init__(timeout=3600)
+        self.guild_id = guild_id
+        self.order_id = order_id
+        self.user_id  = user_id
+        self.rated    = False
+
+    async def _handle_rating(self, interaction: discord.Interaction, stars: int):
+        if self.rated:
+            return await interaction.response.send_message("⚠️ Jau įvertinote šį užsakymą.", ephemeral=True)
+        self.rated = True
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(
+            embed=discord.Embed(
+                title="✅ Ačiū už įvertinimą!",
+                description=f"Jūs įvertinote: **{stars}** ⭐ — {STAR_LABELS[stars]}\n\nTai padeda mums tobulėti!",
+                color=STAR_COLORS[stars]
+            ).set_footer(text=FOOTER),
+            view=self
+        )
+        ratings.append({"user_id": self.user_id, "stars": stars, "order_id": self.order_id})
+
+        guild = bot.get_guild(self.guild_id)
+        if guild and REP_CHANNEL_ID:
+            rep_ch = guild.get_channel(REP_CHANNEL_ID)
+            if rep_ch:
+                user = guild.get_member(self.user_id)
+                stars_display = "⭐" * stars + "☆" * (5 - stars)
+                avg = sum(r["stars"] for r in ratings) / len(ratings) if ratings else 0
+                embed = discord.Embed(
+                    title="⭐ Naujas įvertinimas!",
+                    description=(
+                        f"**Vartotojas:** {user.mention if user else f'<@{self.user_id}>'}\n"
+                        f"**Užsakymo nr:** `#{self.order_id}`\n"
+                        f"**Įvertinimas:** {stars_display} `{stars}/5`\n"
+                        f"**Komentaras:** {STAR_LABELS[stars]}\n\n"
+                        f"📊 **Vidutinis įvertinimas:** `{avg:.1f}/5` iš `{len(ratings)}` atsiliepimų"
+                    ),
+                    color=STAR_COLORS[stars]
+                )
+                embed.set_footer(text=FOOTER)
+                await rep_ch.send(embed=embed)
+        self.stop()
+
+    @discord.ui.button(label="⭐ 1", style=discord.ButtonStyle.danger)
+    async def star1(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._handle_rating(interaction, 1)
+
+    @discord.ui.button(label="⭐ 2", style=discord.ButtonStyle.secondary)
+    async def star2(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._handle_rating(interaction, 2)
+
+    @discord.ui.button(label="⭐ 3", style=discord.ButtonStyle.secondary)
+    async def star3(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._handle_rating(interaction, 3)
+
+    @discord.ui.button(label="⭐ 4", style=discord.ButtonStyle.success)
+    async def star4(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._handle_rating(interaction, 4)
+
+    @discord.ui.button(label="⭐ 5", style=discord.ButtonStyle.success)
+    async def star5(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._handle_rating(interaction, 5)
+
+
+async def send_rating_request(user: discord.Member | None, guild_id: int, order_id: int | None):
+    if not user or not order_id:
+        return
+    try:
+        embed = discord.Embed(
+            title="⭐ Įvertinkite mūsų paslaugą!",
+            description=(
+                f"🧾 **Užsakymo nr:** `#{order_id}`\n\n"
+                "Kaip vertinate **LT MARKET** paslaugą?\n"
+                "Paspauskite žvaigždutę žemiau — tai užima tik sekundę!\n\n"
+                "Jūsų nuomonė padeda mums tobulėti. 🙏"
+            ),
+            color=discord.Color.gold()
+        )
+        embed.set_footer(text=FOOTER)
+        await user.send(embed=embed, view=RatingView(guild_id, order_id, user.id))
+    except Exception:
+        pass
+
+
+# ==================================================
 # CLOSE CONFIRM VIEW
 # ==================================================
 class CloseConfirmView(discord.ui.View):
@@ -347,6 +442,8 @@ class CloseConfirmView(discord.ui.View):
             user = interaction.guild.get_member(data["user_id"])
         await interaction.response.send_message("🔒 Transcript siunčiamas ir kanalas uždaromas...")
         await send_transcript(interaction.channel, user, interaction.guild, data)
+        if data:
+            asyncio.create_task(send_rating_request(user, interaction.guild.id, data.get("order_id")))
         await log_action(interaction.guild, "🔒 Ticket uždarytas",
                          f"**Kanalas:** {interaction.channel.name}\n**Uždarytas:** {interaction.user.mention}",
                          DANGER_COLOR)
@@ -537,6 +634,7 @@ class ConfirmPaymentView(discord.ui.View):
                          SUCCESS_COLOR)
         print(f"[DELIVERED] Užsakymas #{data['order_id']} → {user}")
 
+        asyncio.create_task(send_rating_request(user, interaction.guild.id, data.get("order_id")))
         await asyncio.sleep(10)
         removed = tickets.pop(channel_id, None)
         if removed:
@@ -1037,6 +1135,8 @@ async def show_stats(ctx):
     stock_info = "\n".join(
         f"• **{k.capitalize()}** — `{len(v)}` vnt." for k, v in products.items()
     )
+    avg_rating = sum(r["stars"] for r in ratings) / len(ratings) if ratings else 0
+    stars_bar  = "⭐" * round(avg_rating) + "☆" * (5 - round(avg_rating)) if ratings else "—"
     embed = discord.Embed(
         title="📊 LT MARKET Statistika",
         description=(
@@ -1044,7 +1144,9 @@ async def show_stats(ctx):
             f"💰 **Iš viso pardavimų:** `{bot_stats['total_sales']}`\n"
             f"📦 **Produktai pristatyti:** `{bot_stats['delivered']}`\n"
             f"🔒 **Ticket'ai uždaryti:** `{bot_stats['closed']}`\n"
-            f"⭐ **Atsiliepimai:** `{total_reps}`\n\n"
+            f"⭐ **Atsiliepimai (+rep):** `{total_reps}`\n\n"
+            f"**⭐ Vertinimai:**\n"
+            f"{stars_bar} `{avg_rating:.1f}/5` iš `{len(ratings)}` įvertinimų\n\n"
             f"**📦 Sandėlis:**\n{stock_info}"
         ),
         color=MAIN_COLOR
