@@ -1474,6 +1474,92 @@ async def slash_buy(interaction: discord.Interaction, product: str):
 
 
 # ==================================================
+# EMBED KŪRIMAS
+# ==================================================
+class EmbedModal(discord.ui.Modal, title="📝 Sukurti Embed"):
+    embed_title = discord.ui.TextInput(
+        label="Pavadinimas",
+        placeholder="Embed pavadinimas...",
+        max_length=256,
+        required=True,
+    )
+    embed_description = discord.ui.TextInput(
+        label="Tekstas",
+        placeholder="Embed turinys — galima naudoti **bold**, *italic*, `code`...",
+        style=discord.TextStyle.paragraph,
+        max_length=4000,
+        required=True,
+    )
+    embed_color = discord.ui.TextInput(
+        label="Spalva (hex, pvz: 00AAFF)",
+        placeholder="00AAFF",
+        max_length=7,
+        required=False,
+        default="00AAFF",
+    )
+    embed_footer = discord.ui.TextInput(
+        label="Footer tekstas (neprivaloma)",
+        placeholder="LT MARKET | Saugūs sandoriai",
+        max_length=200,
+        required=False,
+    )
+    embed_image = discord.ui.TextInput(
+        label="Paveikslėlio URL (neprivaloma)",
+        placeholder="https://...",
+        max_length=500,
+        required=False,
+    )
+
+    def __init__(self, channel: discord.TextChannel):
+        super().__init__()
+        self.target_channel = channel
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw_color = (self.embed_color.value or "00AAFF").strip().lstrip("#")
+        try:
+            color = discord.Color(int(raw_color, 16))
+        except ValueError:
+            color = MAIN_COLOR
+
+        embed = discord.Embed(
+            title=self.embed_title.value,
+            description=self.embed_description.value,
+            color=color,
+        )
+        footer_text = self.embed_footer.value.strip() or FOOTER
+        embed.set_footer(text=footer_text)
+        img_url = self.embed_image.value.strip()
+        if img_url.startswith("http"):
+            embed.set_image(url=img_url)
+
+        try:
+            await self.target_channel.send(embed=embed)
+            await interaction.response.send_message(
+                f"✅ Embed išsiųstas į {self.target_channel.mention}!", ephemeral=True
+            )
+            await log_action(
+                interaction.guild, "📝 Embed sukurtas",
+                f"**Kanalas:** {self.target_channel.mention}\n"
+                f"**Pavadinimas:** {self.embed_title.value}\n"
+                f"**Staff:** {interaction.user.mention}",
+                color
+            )
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                f"❌ Neturiu teisių rašyti į {self.target_channel.mention}.", ephemeral=True
+            )
+
+
+@bot.tree.command(name="embed", description="Sukurti ir išsiųsti embed žinutę į kanalą (tik staff)")
+@app_commands.describe(kanalas="Į kurį kanalą siųsti embed")
+async def slash_embed(interaction: discord.Interaction, kanalas: discord.TextChannel = None):
+    if not is_staff(interaction.user):
+        return await interaction.response.send_message("❌ Tik staff gali naudoti šią komandą.", ephemeral=True)
+    target = kanalas or interaction.channel
+    await interaction.response.send_modal(EmbedModal(channel=target))
+
+
+# ==================================================
 # BLACKLIST KOMANDOS
 # ==================================================
 @bot.command(name="blacklist")
