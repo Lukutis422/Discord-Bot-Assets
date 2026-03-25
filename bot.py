@@ -45,10 +45,15 @@ ANTI_RAID_THRESHOLD    = 10     # Narių prisijungimų skaičius per langą
 ANTI_RAID_WINDOW       = 300    # Sekundžių langas anti-raid patikrai
 STATS_UPDATE_INTERVAL  = 600    # Statistikos kanalo atnaujinimas (sek)
 
-VIP_ROLE_ID    = 0   # Pakeiskite į savo VIP rolės ID
-MEMBER_ROLE_ID = 0   # Pakeiskite į savo "Narys" rolės ID
-STATS_CHANNEL_ID = 0 # Pakeiskite į statistikos kanalo ID
+VIP_ROLE_ID      = 0   # Pakeiskite į savo VIP rolės ID
+MEMBER_ROLE_ID   = 0   # Pakeiskite į savo "Narys" rolės ID
+STATS_CHANNEL_ID = 0   # Pakeiskite į statistikos kanalo ID
+WELCOME_CHANNEL_ID = 0 # Pakeiskite į welcome kanalo ID
 UNCLAIMED_REMIND_MIN = 30  # Po kiek minučių ping'inti staff dėl neapsiimto ticket'o
+
+BAD_WORDS = [
+    "nigger", "nigga", "faggot", "retard", "kike",
+]  # Pridėkite savo žodžius
 
 # ==================================================
 # SANDĖLIS
@@ -87,6 +92,7 @@ raid_locked      = False
 staff_stats      = {}   # user_id -> {claimed, delivered}
 active_sale      = None  # None arba {discount_pct, ends_at, created_by}
 unclaimed_pinged = set() # channel_ids jau perspėtų dėl neapsiimto ticket'o
+warnings_db      = {}   # user_id -> [{reason, by, timestamp}]
 
 AUTO_RESPONSES = {
     "discord.gg":    "🚫 Reklamuoti kitų serverių draudžiama!",
@@ -2063,14 +2069,32 @@ async def on_message(message: discord.Message):
         ticket_last_msg[message.channel.id] = time.time()
 
     content_lower = message.content.lower()
+
     if not message.author.guild_permissions.manage_messages:
-        for keyword, response in AUTO_RESPONSES.items():
-            if keyword in content_lower:
+        for bad in BAD_WORDS:
+            if bad in content_lower:
                 try:
-                    await message.channel.send(f"{message.author.mention} {response}", delete_after=15)
+                    await message.delete()
+                    warn_msg = await message.channel.send(
+                        f"⚠️ {message.author.mention} — **draudžiamas žodis** ištrintas.",
+                        delete_after=8
+                    )
+                    warnings_db.setdefault(message.author.id, []).append({
+                        "reason": "Draudžiamas žodis",
+                        "by": bot.user.id,
+                        "timestamp": time.time(),
+                    })
                 except Exception:
                     pass
                 break
+        else:
+            for keyword, response in AUTO_RESPONSES.items():
+                if keyword in content_lower:
+                    try:
+                        await message.channel.send(f"{message.author.mention} {response}", delete_after=15)
+                    except Exception:
+                        pass
+                    break
 
     await bot.process_commands(message)
 
@@ -2403,6 +2427,25 @@ async def on_member_join(member: discord.Member):
             except Exception:
                 pass
 
+    if WELCOME_CHANNEL_ID:
+        wch = member.guild.get_channel(WELCOME_CHANNEL_ID)
+        if wch:
+            try:
+                wembed = discord.Embed(
+                    title=f"👋 Sveiki atvykę, {member.display_name}!",
+                    description=(
+                        f"{member.mention} prisijungė prie **LT MARKET**! 🎉\n\n"
+                        f"Tu esi **{member.guild.member_count}**-as narys!\n\n"
+                        "Norėdami pirkti — eikite į panel kanalą ir atidarykite ticket'ą."
+                    ),
+                    color=SUCCESS_COLOR
+                )
+                wembed.set_thumbnail(url=member.display_avatar.url)
+                wembed.set_footer(text=FOOTER)
+                await wch.send(embed=wembed)
+            except Exception:
+                pass
+
     try:
         embed = discord.Embed(
             title="👋 Sveiki atvykę į LT MARKET!",
@@ -2428,6 +2471,431 @@ async def on_member_join(member: discord.Member):
         await member.send(embed=embed)
     except Exception:
         pass
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#              SERVERIO VALDYMAS
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+# ─── KICK ───
+@bot.command(name="kick")
+@commands.has_permissions(kick_members=True)
+async def cmd_kick(ctx, member: discord.Member = None, *, reason: str = "Nenurodytas"):
+    if not member:
+        return await ctx.send("❌ Naudojimas: `!kick @vartotojas [priežastis]`", delete_after=8)
+    if member.top_role >= ctx.author.top_role:
+        return await ctx.send("❌ Negalite kickinti nario su aukštesne arba lygia role.", delete_after=6)
+    try:
+        await member.kick(reason=f"{ctx.author}: {reason}")
+    except discord.Forbidden:
+        return await ctx.send("❌ Neturiu teisių išmesti šio nario.", delete_after=6)
+    embed = discord.Embed(
+        title="👢 Narys išmestas",
+        description=f"**Narys:** {member.mention}\n**Priežastis:** {reason}\n**Išmetė:** {ctx.author.mention}",
+        color=WARN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "👢 Kick",
+                     f"**Narys:** {member} | **Priežastis:** {reason} | **Staff:** {ctx.author.mention}",
+                     WARN_COLOR)
+    try:
+        dm = discord.Embed(title="👢 Išmestas iš serverio", description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}", color=WARN_COLOR)
+        await member.send(embed=dm)
+    except Exception:
+        pass
+
+@cmd_kick.error
+async def kick_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send("❌ Neturite teisių naudoti šią komandą.", delete_after=5)
+
+
+# ─── BAN ───
+@bot.command(name="ban")
+@commands.has_permissions(ban_members=True)
+async def cmd_ban(ctx, member: discord.Member = None, *, reason: str = "Nenurodytas"):
+    if not member:
+        return await ctx.send("❌ Naudojimas: `!ban @vartotojas [priežastis]`", delete_after=8)
+    if member.top_role >= ctx.author.top_role:
+        return await ctx.send("❌ Negalite uždrausti nario su aukštesne arba lygia role.", delete_after=6)
+    try:
+        await member.ban(reason=f"{ctx.author}: {reason}", delete_message_days=1)
+    except discord.Forbidden:
+        return await ctx.send("❌ Neturiu teisių uždrausti šio nario.", delete_after=6)
+    embed = discord.Embed(
+        title="🔨 Narys uždraustas",
+        description=f"**Narys:** {member.mention}\n**Priežastis:** {reason}\n**Uždraudė:** {ctx.author.mention}",
+        color=DANGER_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "🔨 Ban",
+                     f"**Narys:** {member} (`{member.id}`) | **Priežastis:** {reason} | **Staff:** {ctx.author.mention}",
+                     DANGER_COLOR)
+    try:
+        dm = discord.Embed(title="🔨 Uždraustas serveryje", description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}", color=DANGER_COLOR)
+        await member.send(embed=dm)
+    except Exception:
+        pass
+
+@cmd_ban.error
+async def ban_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send("❌ Neturite teisių naudoti šią komandą.", delete_after=5)
+
+
+# ─── UNBAN ───
+@bot.command(name="unban")
+@commands.has_permissions(ban_members=True)
+async def cmd_unban(ctx, *, user_input: str = None):
+    if not user_input:
+        return await ctx.send("❌ Naudojimas: `!unban VartotojoID`", delete_after=8)
+    try:
+        user_id = int(user_input.strip())
+        user = await bot.fetch_user(user_id)
+        await ctx.guild.unban(user, reason=f"Unban by {ctx.author}")
+        embed = discord.Embed(
+            title="✅ Narys atblokuotas",
+            description=f"**Narys:** {user.mention} (`{user.id}`)\n**Atblokavo:** {ctx.author.mention}",
+            color=SUCCESS_COLOR
+        )
+        embed.set_footer(text=FOOTER)
+        await ctx.send(embed=embed)
+        await log_action(ctx.guild, "✅ Unban", f"**Narys:** {user} | **Staff:** {ctx.author.mention}", SUCCESS_COLOR)
+    except (ValueError, discord.NotFound):
+        await ctx.send("❌ Vartotojas nerastas arba neteisingas ID.", delete_after=8)
+    except discord.Forbidden:
+        await ctx.send("❌ Neturiu teisių atblokuoti.", delete_after=6)
+
+
+# ─── WARN ───
+@bot.command(name="warn")
+async def cmd_warn(ctx, member: discord.Member = None, *, reason: str = "Nenurodytas"):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    if not member:
+        return await ctx.send("❌ Naudojimas: `!warn @vartotojas [priežastis]`", delete_after=8)
+    warnings_db.setdefault(member.id, []).append({
+        "reason": reason, "by": ctx.author.id, "timestamp": time.time()
+    })
+    count = len(warnings_db[member.id])
+    embed = discord.Embed(
+        title="⚠️ Įspėjimas",
+        description=(
+            f"**Narys:** {member.mention}\n"
+            f"**Priežastis:** {reason}\n"
+            f"**Įspėjo:** {ctx.author.mention}\n"
+            f"**Iš viso įspėjimų:** `{count}`"
+        ),
+        color=WARN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "⚠️ Įspėjimas",
+                     f"**Narys:** {member.mention} | **Priežastis:** {reason} | **Staff:** {ctx.author.mention} | **Iš viso:** `{count}`",
+                     WARN_COLOR)
+    try:
+        dm = discord.Embed(
+            title="⚠️ Gavote įspėjimą",
+            description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}\n**Iš viso įspėjimų:** `{count}`",
+            color=WARN_COLOR
+        )
+        dm.set_footer(text=FOOTER)
+        await member.send(embed=dm)
+    except Exception:
+        pass
+    if count >= 3:
+        try:
+            await member.timeout(discord.utils.utcnow() + datetime.timedelta(hours=1), reason="3 įspėjimai — automatinis mute")
+            await ctx.send(f"🔇 {member.mention} automatiškai nutildintas 1h dėl **3 įspėjimų**.", delete_after=10)
+        except Exception:
+            pass
+
+
+@bot.command(name="warnings")
+async def cmd_warnings(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    if not is_staff(ctx.author) and target != ctx.author:
+        return await ctx.send("❌ Tik staff gali matyti kitų įspėjimus.", delete_after=5)
+    warns = warnings_db.get(target.id, [])
+    if not warns:
+        return await ctx.send(f"✅ **{target.display_name}** neturi įspėjimų.", delete_after=8)
+    lines = []
+    for i, w in enumerate(warns, 1):
+        by = ctx.guild.get_member(w["by"])
+        by_name = by.display_name if by else "Botas"
+        ts = int(w["timestamp"])
+        lines.append(f"**{i}.** {w['reason']} — *{by_name}* — <t:{ts}:R>")
+    embed = discord.Embed(
+        title=f"⚠️ Įspėjimai — {target.display_name} ({len(warns)})",
+        description="\n".join(lines),
+        color=WARN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="clearwarnings")
+async def cmd_clearwarnings(ctx, member: discord.Member = None):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff gali naudoti šią komandą.", delete_after=5)
+    if not member:
+        return await ctx.send("❌ Naudojimas: `!clearwarnings @vartotojas`", delete_after=8)
+    count = len(warnings_db.pop(member.id, []))
+    await ctx.send(f"✅ Ištrinta **{count}** įspėjimų iš {member.mention}.")
+    await log_action(ctx.guild, "🗑️ Įspėjimai ištrinti",
+                     f"**Narys:** {member.mention} | **Kiekis:** `{count}` | **Staff:** {ctx.author.mention}",
+                     SUCCESS_COLOR)
+
+
+# ─── PURGE ───
+@bot.command(name="purge", aliases=["clear"])
+@commands.has_permissions(manage_messages=True)
+async def cmd_purge(ctx, amount: int = None):
+    if not amount or amount < 1:
+        return await ctx.send("❌ Naudojimas: `!purge KIEKIS` (1–200)", delete_after=6)
+    amount = min(amount, 200)
+    try:
+        await ctx.message.delete()
+        deleted = await ctx.channel.purge(limit=amount)
+        msg = await ctx.send(f"🗑️ Ištrinta **{len(deleted)}** žinučių.", delete_after=5)
+    except discord.Forbidden:
+        await ctx.send("❌ Neturiu teisių trinti žinučių.", delete_after=6)
+
+@cmd_purge.error
+async def purge_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send("❌ Neturite teisių naudoti šią komandą.", delete_after=5)
+
+
+# ─── SLOWMODE ───
+@bot.command(name="slowmode")
+@commands.has_permissions(manage_channels=True)
+async def cmd_slowmode(ctx, seconds: int = 0):
+    await ctx.channel.edit(slowmode_delay=seconds)
+    if seconds == 0:
+        await ctx.send("✅ **Lėtas režimas** išjungtas.", delete_after=6)
+    else:
+        await ctx.send(f"⏱️ **Lėtas režimas** nustatytas: `{seconds}s`.", delete_after=6)
+
+
+# ─── LOCK / UNLOCK ───
+@bot.command(name="lock")
+@commands.has_permissions(manage_channels=True)
+async def cmd_lock(ctx, channel: discord.TextChannel = None):
+    ch = channel or ctx.channel
+    overwrite = ch.overwrites_for(ctx.guild.default_role)
+    overwrite.send_messages = False
+    await ch.edit(overwrites={ctx.guild.default_role: overwrite})
+    embed = discord.Embed(
+        title="🔒 Kanalas užrakintas",
+        description=f"**Kanalas:** {ch.mention}\n**Užrakino:** {ctx.author.mention}",
+        color=DANGER_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "🔒 Kanalas užrakintas",
+                     f"**Kanalas:** {ch.mention} | **Staff:** {ctx.author.mention}", DANGER_COLOR)
+
+
+@bot.command(name="unlock")
+@commands.has_permissions(manage_channels=True)
+async def cmd_unlock(ctx, channel: discord.TextChannel = None):
+    ch = channel or ctx.channel
+    overwrite = ch.overwrites_for(ctx.guild.default_role)
+    overwrite.send_messages = None
+    await ch.edit(overwrites={ctx.guild.default_role: overwrite})
+    embed = discord.Embed(
+        title="🔓 Kanalas atrakintas",
+        description=f"**Kanalas:** {ch.mention}\n**Atrakino:** {ctx.author.mention}",
+        color=SUCCESS_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+    await log_action(ctx.guild, "🔓 Kanalas atrakintas",
+                     f"**Kanalas:** {ch.mention} | **Staff:** {ctx.author.mention}", SUCCESS_COLOR)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#              SERVERIO INFORMACIJA
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.command(name="serverinfo", aliases=["si"])
+async def cmd_serverinfo(ctx):
+    g = ctx.guild
+    text_ch  = len([c for c in g.channels if isinstance(c, discord.TextChannel)])
+    voice_ch = len([c for c in g.channels if isinstance(c, discord.VoiceChannel)])
+    bots     = sum(1 for m in g.members if m.bot)
+    humans   = g.member_count - bots
+    online   = sum(1 for m in g.members if m.status != discord.Status.offline)
+
+    embed = discord.Embed(title=f"📊 {g.name} — Serverio info", color=MAIN_COLOR)
+    if g.icon:
+        embed.set_thumbnail(url=g.icon.url)
+    embed.add_field(name="👑 Savininkas",     value=g.owner.mention if g.owner else "—", inline=True)
+    embed.add_field(name="👥 Nariai",         value=f"`{g.member_count}` (`{humans}` žm. + `{bots}` botai)", inline=True)
+    embed.add_field(name="🟢 Online",         value=f"`{online}`", inline=True)
+    embed.add_field(name="📝 Teksto kanalai", value=f"`{text_ch}`", inline=True)
+    embed.add_field(name="🔊 Balso kanalai",  value=f"`{voice_ch}`", inline=True)
+    embed.add_field(name="🎭 Rolės",          value=f"`{len(g.roles)}`", inline=True)
+    embed.add_field(name="📅 Sukurtas",       value=f"<t:{int(g.created_at.timestamp())}:R>", inline=True)
+    embed.add_field(name="🌍 Regionas",       value=str(g.preferred_locale), inline=True)
+    embed.add_field(name="✅ Verifikacija",    value=str(g.verification_level).capitalize(), inline=True)
+    if g.banner:
+        embed.set_image(url=g.banner.url)
+    embed.set_footer(text=f"ID: {g.id} • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="avatar", aliases=["av"])
+async def cmd_avatar(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    embed = discord.Embed(
+        title=f"🖼️ {target.display_name} — Avatras",
+        color=MAIN_COLOR
+    )
+    embed.set_image(url=target.display_avatar.url)
+    embed.add_field(name="Parsisiųsti", value=f"[PNG]({target.display_avatar.with_format('png').url}) • [JPG]({target.display_avatar.with_format('jpeg').url}) • [WEBP]({target.display_avatar.with_format('webp').url})")
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="roleinfo", aliases=["ri"])
+async def cmd_roleinfo(ctx, role: discord.Role = None):
+    if not role:
+        return await ctx.send("❌ Naudojimas: `!roleinfo @rolė`", delete_after=6)
+    members_with_role = len(role.members)
+    embed = discord.Embed(
+        title=f"🎭 Rolės info — {role.name}",
+        color=role.color if role.color.value else MAIN_COLOR
+    )
+    embed.add_field(name="🆔 ID",           value=f"`{role.id}`",                                inline=True)
+    embed.add_field(name="👥 Nariai",        value=f"`{members_with_role}`",                     inline=True)
+    embed.add_field(name="📌 Pozicija",      value=f"`{role.position}`",                         inline=True)
+    embed.add_field(name="🎨 Spalva",        value=f"`{str(role.color)}`",                       inline=True)
+    embed.add_field(name="📣 Paminimas",     value="Taip" if role.mentionable else "Ne",          inline=True)
+    embed.add_field(name="📅 Sukurta",       value=f"<t:{int(role.created_at.timestamp())}:R>",  inline=True)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="memberinfo", aliases=["mi", "whois"])
+async def cmd_memberinfo(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    roles  = [r.mention for r in reversed(target.roles) if r != ctx.guild.default_role]
+    embed  = discord.Embed(title=f"👤 {target.display_name}", color=target.color if target.color.value else MAIN_COLOR)
+    embed.set_thumbnail(url=target.display_avatar.url)
+    embed.add_field(name="🆔 ID",        value=f"`{target.id}`",                                     inline=True)
+    embed.add_field(name="🤖 Botas?",    value="Taip" if target.bot else "Ne",                        inline=True)
+    embed.add_field(name="📅 Pasijungė", value=f"<t:{int(target.joined_at.timestamp())}:R>" if target.joined_at else "—", inline=True)
+    embed.add_field(name="📅 Registracija", value=f"<t:{int(target.created_at.timestamp())}:R>",     inline=True)
+    embed.add_field(name="🎭 Rolės",     value=" ".join(roles[:10]) if roles else "—",                inline=False)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#              FUN KOMANDOS
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.command(name="coin", aliases=["flip"])
+async def cmd_coin(ctx):
+    result = random.choice(["🪙 **Galva!**", "🪙 **Uodega!**"])
+    embed = discord.Embed(title="🪙 Monetos metimas", description=result, color=MAIN_COLOR)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="dice", aliases=["roll"])
+async def cmd_dice(ctx, sides: int = 6):
+    sides = max(2, min(sides, 1000))
+    result = random.randint(1, sides)
+    embed = discord.Embed(
+        title="🎲 Kauliuko metimas",
+        description=f"Metamas **d{sides}** — rezultatas: **{result}**",
+        color=MAIN_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+EIGHT_BALL_ANSWERS = [
+    "✅ Taip, tikrai!", "✅ Absoliučiai!", "✅ Atrodo, kad taip.",
+    "✅ Manau, kad taip.", "🤔 Sunku pasakyti...", "🤔 Paklausite vėliau.",
+    "🤔 Neaišku, bandykite dar kartą.", "❌ Abejoju.", "❌ Ne.", "❌ Tikrai ne!",
+]
+
+@bot.command(name="8ball", aliases=["8b"])
+async def cmd_8ball(ctx, *, question: str = None):
+    if not question:
+        return await ctx.send("❌ Užduokite klausimą: `!8ball Klausimas?`", delete_after=6)
+    answer = random.choice(EIGHT_BALL_ANSWERS)
+    embed = discord.Embed(color=MAIN_COLOR)
+    embed.add_field(name="❓ Klausimas", value=question, inline=False)
+    embed.add_field(name="🎱 Atsakymas", value=answer,   inline=False)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="choose")
+async def cmd_choose(ctx, *, options: str = None):
+    if not options:
+        return await ctx.send("❌ Naudojimas: `!choose Variantas A | Variantas B | ...`", delete_after=8)
+    choices = [o.strip() for o in options.split("|") if o.strip()]
+    if len(choices) < 2:
+        return await ctx.send("❌ Reikia bent 2 variantų, atskirtų `|`.", delete_after=6)
+    picked = random.choice(choices)
+    embed = discord.Embed(
+        title="🎯 Pasirinkau!",
+        description=f"**{picked}**",
+        color=SUCCESS_COLOR
+    )
+    embed.set_footer(text=f"Iš {len(choices)} variantų • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="komandos", aliases=["commands"])
+async def cmd_help(ctx):
+    embed = discord.Embed(title="📖 LT MARKET — Komandų sąrašas", color=MAIN_COLOR)
+    embed.add_field(name="🛒 Marketplace", value=(
+        "`!panel` · `/panel` — ticket panelis\n"
+        "`/buy` — pirkti iš balanso\n"
+        "`/balansas` — jūsų balansas\n"
+        "`/kaina` — kainų lentelė\n"
+        "`/taisykles` · `/faq` — info"
+    ), inline=False)
+    embed.add_field(name="⭐ Bendruomenė", value=(
+        "`!rep @narys` — palikti rep\n"
+        "`!poll Kl. | A | B` — balsavimas\n"
+        "`!giveaway SEC PRIZAS` — giveaway\n"
+        "`!coin` · `!dice` · `!8ball` · `!choose`"
+    ), inline=False)
+    embed.add_field(name="🛡️ Moderavimas (staff)", value=(
+        "`!kick` · `!ban` · `!unban` — narių valdymas\n"
+        "`!mute` · `!unmute` — nutildinimas\n"
+        "`!warn` · `!warnings` · `!clearwarnings`\n"
+        "`!purge N` · `!slowmode N` · `!lock` · `!unlock`"
+    ), inline=False)
+    embed.add_field(name="📊 Informacija", value=(
+        "`!serverinfo` · `!memberinfo` · `!avatar` · `!roleinfo`\n"
+        "`!stats` · `!mystats` · `!staffstats`\n"
+        "`!userinfo` · `!history` · `!bans`"
+    ), inline=False)
+    embed.add_field(name="📦 Sandėlis (staff)", value=(
+        "`!addstock` · `!viewstock` · `!removestock` · `!clearstock`\n"
+        "`!addbalance` · `!removebalance`\n"
+        "`!createpromo` · `!deletepromo` · `!promos`\n"
+        "`!sale` · `!endsale` · `!blacklist` · `!unblacklist`"
+    ), inline=False)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
 
 
 # ==================================================
