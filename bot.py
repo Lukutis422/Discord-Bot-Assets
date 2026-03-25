@@ -1,5 +1,5 @@
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord import app_commands
 from dotenv import load_dotenv
 import os
@@ -48,8 +48,21 @@ STATS_UPDATE_INTERVAL  = 600    # Statistikos kanalo atnaujinimas (sek)
 VIP_ROLE_ID      = 0   # Pakeiskite į savo VIP rolės ID
 MEMBER_ROLE_ID   = 0   # Pakeiskite į savo "Narys" rolės ID
 STATS_CHANNEL_ID = 0   # Pakeiskite į statistikos kanalo ID
-WELCOME_CHANNEL_ID = 0 # Pakeiskite į welcome kanalo ID
-UNCLAIMED_REMIND_MIN = 30  # Po kiek minučių ping'inti staff dėl neapsiimto ticket'o
+WELCOME_CHANNEL_ID   = 0  # Pakeiskite į welcome kanalo ID
+SUGGESTION_CHANNEL_ID = 0  # Pakeiskite į siūlymų kanalo ID
+UNCLAIMED_REMIND_MIN = 30   # Po kiek minučių ping'inti staff dėl neapsiimto ticket'o
+
+ANTI_SPAM_MESSAGES   = 5    # Kiek žinučių per langą = spam
+ANTI_SPAM_WINDOW     = 4    # Sekundžių langas anti-spam patikrai
+ANTI_SPAM_MUTE_MIN   = 5    # Kiek minučių nutildyti po spam
+
+BOT_STATUSES = [
+    ("watching",  "LT MARKET ticket'ų"),
+    ("listening", "!komandos"),
+    ("playing",   "Saugus marketplace"),
+    ("watching",  "narių: {count}"),
+    ("playing",   "Geriausia kokybė 🇱🇹"),
+]
 
 BAD_WORDS = [
     "nigger", "nigga", "faggot", "retard", "kike",
@@ -93,6 +106,10 @@ staff_stats      = {}   # user_id -> {claimed, delivered}
 active_sale      = None  # None arba {discount_pct, ends_at, created_by}
 unclaimed_pinged = set() # channel_ids jau perspėtų dėl neapsiimto ticket'o
 warnings_db      = {}   # user_id -> [{reason, by, timestamp}]
+spam_tracker     = {}   # user_id -> [timestamps]
+msg_count        = {}   # user_id -> message count
+suggestions      = {}   # suggestion_id -> {msg_id, ch_id, author_id, text, status, up, down}
+suggestion_seq   = [0]  # mutable counter for suggestion IDs
 
 AUTO_RESPONSES = {
     "discord.gg":    "🚫 Reklamuoti kitų serverių draudžiama!",
@@ -249,14 +266,15 @@ def is_staff(member: discord.Member) -> bool:
     return any(r.id == STAFF_ROLE_ID for r in member.roles)
 
 
-async def log_action(guild: discord.Guild, title: str, desc: str, color=MAIN_COLOR):
+async def log_action(guild: discord.Guild, title: str | None, desc: str | None, color=MAIN_COLOR, embed: discord.Embed = None):
     if not LOG_CHANNEL_ID:
         return
     ch = guild.get_channel(LOG_CHANNEL_ID)
     if not ch:
         return
-    embed = discord.Embed(title=title, description=desc, color=color)
-    embed.set_footer(text=FOOTER)
+    if embed is None:
+        embed = discord.Embed(title=title, description=desc, color=color)
+        embed.set_footer(text=FOOTER)
     await ch.send(embed=embed)
 
 
@@ -2068,6 +2086,29 @@ async def on_message(message: discord.Message):
     if message.channel.id in tickets:
         ticket_last_msg[message.channel.id] = time.time()
 
+    if not message.author.bot and not message.author.guild_permissions.manage_messages:
+        msg_count[message.author.id] = msg_count.get(message.author.id, 0) + 1
+
+        now_t = time.time()
+        spam_tracker.setdefault(message.author.id, [])
+        spam_tracker[message.author.id].append(now_t)
+        spam_tracker[message.author.id] = [t for t in spam_tracker[message.author.id] if now_t - t <= ANTI_SPAM_WINDOW]
+
+        if len(spam_tracker[message.author.id]) >= ANTI_SPAM_MESSAGES:
+            spam_tracker[message.author.id] = []
+            try:
+                until = discord.utils.utcnow() + datetime.timedelta(minutes=ANTI_SPAM_MUTE_MIN)
+                await message.author.timeout(until, reason="Anti-spam: per daug žinučių")
+                await message.channel.send(
+                    f"🔇 {message.author.mention} nutildintas **{ANTI_SPAM_MUTE_MIN} min** dėl spam.",
+                    delete_after=10
+                )
+                await log_action(message.guild, "🔇 Anti-spam mute",
+                                 f"**Narys:** {message.author.mention} | **Priežastis:** Spam ({ANTI_SPAM_MESSAGES} žinutės/{ANTI_SPAM_WINDOW}s)",
+                                 WARN_COLOR)
+            except Exception:
+                pass
+
     content_lower = message.content.lower()
 
     if not message.author.guild_permissions.manage_messages:
@@ -2899,6 +2940,313 @@ async def cmd_help(ctx):
 
 
 # ==================================================
+# ═══════════════════════════════════════════════════
+#         SIŪLYMŲ SISTEMA (SUGGESTIONS)
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+class SuggestionView(discord.ui.View):
+    def __init__(self, sid: int):
+        super().__init__(timeout=None)
+        self.sid = sid
+
+    def _counts(self):
+        s = suggestions.get(self.sid, {})
+        return s.get("up", set()), s.get("down", set())
+
+    @discord.ui.button(label="👍 0", style=discord.ButtonStyle.success, custom_id="sug_up")
+    async def up(self, interaction: discord.Interaction, button: discord.ui.Button):
+        s = suggestions.get(self.sid)
+        if not s:
+            return await interaction.response.send_message("❌ Siūlymas nerastas.", ephemeral=True)
+        uid = interaction.user.id
+        s["down"].discard(uid)
+        if uid in s["up"]:
+            s["up"].discard(uid)
+        else:
+            s["up"].add(uid)
+        await self._refresh(interaction, s)
+
+    @discord.ui.button(label="👎 0", style=discord.ButtonStyle.danger, custom_id="sug_down")
+    async def down(self, interaction: discord.Interaction, button: discord.ui.Button):
+        s = suggestions.get(self.sid)
+        if not s:
+            return await interaction.response.send_message("❌ Siūlymas nerastas.", ephemeral=True)
+        uid = interaction.user.id
+        s["up"].discard(uid)
+        if uid in s["down"]:
+            s["down"].discard(uid)
+        else:
+            s["down"].add(uid)
+        await self._refresh(interaction, s)
+
+    async def _refresh(self, interaction: discord.Interaction, s: dict):
+        up_c, down_c = len(s["up"]), len(s["down"])
+        total = up_c + down_c or 1
+        pct = round(up_c / total * 100)
+        bar = "█" * (pct // 10) + "░" * (10 - pct // 10)
+        embed = interaction.message.embeds[0]
+        embed.set_field_at(0, name="📊 Balsai", value=f"👍 `{up_c}` • 👎 `{down_c}`  [{bar}] {pct}%", inline=False)
+        for btn in self.children:
+            if "up" in btn.custom_id:
+                btn.label = f"👍 {up_c}"
+            else:
+                btn.label = f"👎 {down_c}"
+        await interaction.response.edit_message(embed=embed, view=self)
+
+
+@bot.command(name="suggest", aliases=["siulymas"])
+async def cmd_suggest(ctx, *, text: str = None):
+    if not text:
+        return await ctx.send("❌ Naudojimas: `!suggest Jūsų siūlymas`", delete_after=8)
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+
+    if not SUGGESTION_CHANNEL_ID:
+        return await ctx.send("❌ Siūlymų kanalas nenurodytas (SUGGESTION_CHANNEL_ID).", delete_after=8)
+    ch = ctx.guild.get_channel(SUGGESTION_CHANNEL_ID)
+    if not ch:
+        return await ctx.send("❌ Siūlymų kanalas nerastas.", delete_after=8)
+
+    suggestion_seq[0] += 1
+    sid = suggestion_seq[0]
+
+    embed = discord.Embed(
+        title=f"💡 Siūlymas #{sid}",
+        description=f">>> {text}",
+        color=0xf1c40f
+    )
+    embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
+    embed.add_field(name="📊 Balsai", value="👍 `0` • 👎 `0`  [░░░░░░░░░░] 0%", inline=False)
+    embed.add_field(name="📌 Būsena", value="⏳ Laukiama", inline=True)
+    embed.set_footer(text=f"ID: {sid} • {FOOTER}")
+
+    view = SuggestionView(sid)
+    msg = await ch.send(embed=embed, view=view)
+    suggestions[sid] = {
+        "msg_id": msg.id, "ch_id": ch.id,
+        "author_id": ctx.author.id, "text": text,
+        "status": "pending", "up": set(), "down": set()
+    }
+    await ctx.send(f"✅ Siūlymas **#{sid}** pateiktas {ch.mention}!", delete_after=8)
+
+
+@bot.command(name="approve")
+async def cmd_approve(ctx, sid: int = None, *, reason: str = ""):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff.", delete_after=5)
+    if sid is None or sid not in suggestions:
+        return await ctx.send("❌ Naudojimas: `!approve ID [priežastis]`", delete_after=8)
+    s = suggestions[sid]
+    s["status"] = "approved"
+    ch = ctx.guild.get_channel(s["ch_id"])
+    if ch:
+        try:
+            msg = await ch.fetch_message(s["msg_id"])
+            embed = msg.embeds[0]
+            embed.color = SUCCESS_COLOR
+            embed.set_field_at(1, name="📌 Būsena", value=f"✅ **Patvirtinta**{' — ' + reason if reason else ''}", inline=True)
+            await msg.edit(embed=embed)
+        except Exception:
+            pass
+    await ctx.send(f"✅ Siūlymas **#{sid}** patvirtintas.", delete_after=6)
+
+
+@bot.command(name="deny")
+async def cmd_deny(ctx, sid: int = None, *, reason: str = ""):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff.", delete_after=5)
+    if sid is None or sid not in suggestions:
+        return await ctx.send("❌ Naudojimas: `!deny ID [priežastis]`", delete_after=8)
+    s = suggestions[sid]
+    s["status"] = "denied"
+    ch = ctx.guild.get_channel(s["ch_id"])
+    if ch:
+        try:
+            msg = await ch.fetch_message(s["msg_id"])
+            embed = msg.embeds[0]
+            embed.color = DANGER_COLOR
+            embed.set_field_at(1, name="📌 Būsena", value=f"❌ **Atmesta**{' — ' + reason if reason else ''}", inline=True)
+            await msg.edit(embed=embed)
+        except Exception:
+            pass
+    await ctx.send(f"❌ Siūlymas **#{sid}** atmestas.", delete_after=6)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         ANNOUNCE / REMIND / TOP
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.command(name="announce", aliases=["skelbimas"])
+async def cmd_announce(ctx, channel: discord.TextChannel = None, *, message: str = None):
+    if not is_staff(ctx.author):
+        return await ctx.send("❌ Tik staff.", delete_after=5)
+    if not channel or not message:
+        return await ctx.send("❌ Naudojimas: `!announce #kanalas Žinutė`", delete_after=8)
+    embed = discord.Embed(
+        title="📢 Pranešimas",
+        description=message,
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
+    embed.set_footer(text=f"LT MARKET • {FOOTER}")
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+    await channel.send(embed=embed)
+    await ctx.send(f"✅ Pranešimas išsiųstas į {channel.mention}.", delete_after=5)
+
+
+def _parse_duration(text: str):
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    try:
+        unit = text[-1].lower()
+        val  = int(text[:-1])
+        return val * units.get(unit, 60)
+    except Exception:
+        return None
+
+
+@bot.command(name="remind", aliases=["priminimas"])
+async def cmd_remind(ctx, duration: str = None, *, reminder: str = None):
+    if not duration or not reminder:
+        return await ctx.send("❌ Naudojimas: `!remind 10m Peržiūrėk sandėlį`", delete_after=8)
+    secs = _parse_duration(duration)
+    if not secs or secs > 86400 * 7:
+        return await ctx.send("❌ Neteisingas laikas. Pvz.: `30s`, `10m`, `2h`, `1d`", delete_after=8)
+    await ctx.send(f"⏰ Priminsiu po **{duration}**!", delete_after=6)
+
+    async def _remind_task():
+        await asyncio.sleep(secs)
+        try:
+            embed = discord.Embed(
+                title="⏰ Priminimas!",
+                description=reminder,
+                color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
+            )
+            embed.set_footer(text=FOOTER)
+            await ctx.author.send(embed=embed)
+        except Exception:
+            try:
+                await ctx.channel.send(f"⏰ {ctx.author.mention} — Priminimas: **{reminder}**")
+            except Exception:
+                pass
+
+    asyncio.create_task(_remind_task())
+
+
+@bot.command(name="top", aliases=["leaderboard", "aktyvumas"])
+async def cmd_top(ctx):
+    if not msg_count:
+        return await ctx.send("📊 Dar nėra duomenų.", delete_after=6)
+    sorted_members = sorted(msg_count.items(), key=lambda x: x[1], reverse=True)[:10]
+    embed = discord.Embed(title="📊 Aktyviausi nariai", color=MAIN_COLOR)
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for i, (uid, count) in enumerate(sorted_members):
+        member = ctx.guild.get_member(uid)
+        name = member.display_name if member else f"ID:{uid}"
+        medal = medals[i] if i < 3 else f"`{i+1}.`"
+        lines.append(f"{medal} **{name}** — `{count}` žinučių")
+    embed.description = "\n".join(lines)
+    embed.set_footer(text=f"Nuo bot'o paleidimo • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         ŽINUČIŲ REDAGAVIMO / TRYNIMO LOG'AI
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.event
+async def on_message_edit(before: discord.Message, after: discord.Message):
+    if before.author.bot or before.guild is None:
+        return
+    if before.content == after.content:
+        return
+    if before.guild.id != GUILD_ID:
+        return
+    embed = discord.Embed(
+        title="✏️ Žinutė redaguota",
+        color=0x3498db,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_author(name=str(before.author), icon_url=before.author.display_avatar.url)
+    embed.add_field(name="📋 Kanalas",    value=before.channel.mention,                             inline=True)
+    embed.add_field(name="🔗 Nuoroda",    value=f"[Eiti]({after.jump_url})",                        inline=True)
+    embed.add_field(name="📝 Prieš",      value=before.content[:1020] or "—",                       inline=False)
+    embed.add_field(name="✅ Po",          value=after.content[:1020] or "—",                        inline=False)
+    embed.set_footer(text=f"ID: {before.author.id} • {FOOTER}")
+    await log_action(before.guild, None, None, 0x3498db, embed=embed)
+
+
+@bot.event
+async def on_message_delete(message: discord.Message):
+    if message.author.bot or message.guild is None:
+        return
+    if message.guild.id != GUILD_ID:
+        return
+    embed = discord.Embed(
+        title="🗑️ Žinutė ištrinta",
+        color=DANGER_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_author(name=str(message.author), icon_url=message.author.display_avatar.url)
+    embed.add_field(name="📋 Kanalas",  value=message.channel.mention,        inline=True)
+    embed.add_field(name="📝 Turinys",  value=message.content[:1020] or "—",  inline=False)
+    if message.attachments:
+        embed.add_field(name="📎 Failai", value="\n".join(a.filename for a in message.attachments), inline=False)
+    embed.set_footer(text=f"ID: {message.author.id} • {FOOTER}")
+    await log_action(message.guild, None, None, DANGER_COLOR, embed=embed)
+
+
+@bot.event
+async def on_member_remove(member: discord.Member):
+    if member.guild.id != GUILD_ID:
+        return
+    embed = discord.Embed(
+        title="👋 Narys išėjo",
+        description=f"**{member.mention}** (`{member}`) paliko serverį.",
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="📅 Prisijungė", value=f"<t:{int(member.joined_at.timestamp())}:R>" if member.joined_at else "—", inline=True)
+    embed.add_field(name="👥 Liko narių", value=f"`{member.guild.member_count}`", inline=True)
+    embed.set_footer(text=f"ID: {member.id} • {FOOTER}")
+    await log_action(member.guild, None, None, WARN_COLOR, embed=embed)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         ROTUOJANTIS BOT'O STATUSAS
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@tasks.loop(minutes=3)
+async def rotate_status():
+    guild = bot.get_guild(GUILD_ID)
+    idx   = rotate_status.current_loop % len(BOT_STATUSES)
+    kind, text = BOT_STATUSES[idx]
+    if "{count}" in text and guild:
+        text = text.replace("{count}", str(guild.member_count))
+    activity_map = {
+        "watching":  discord.Activity(type=discord.ActivityType.watching,  name=text),
+        "listening": discord.Activity(type=discord.ActivityType.listening, name=text),
+        "playing":   discord.Game(name=text),
+    }
+    await bot.change_presence(activity=activity_map.get(kind, discord.Game(name=text)))
+
+
+# ==================================================
 # ON READY
 # ==================================================
 @bot.event
@@ -2917,6 +3265,8 @@ async def on_ready():
         print("[READY] Slash komandos užregistruotos (global)")
     bot.loop.create_task(auto_close_inactive())
     bot.loop.create_task(update_stats_channel())
+    if not rotate_status.is_running():
+        rotate_status.start()
     print(f"[READY] Botas prisijungė: {bot.user}")
     print(f"[READY] Serveriai: {len(bot.guilds)}")
 
