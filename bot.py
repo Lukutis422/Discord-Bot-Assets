@@ -294,6 +294,7 @@ def save_data():
             "reaction_roles":   {str(k): v for k, v in reaction_roles.items()},
             "starboard_posted": list(starboard_posted),
             "msg_count":        {str(k): v for k, v in msg_count.items()},
+            "tickets":          {str(k): v for k, v in tickets.items()},
         }
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2, default=str)
@@ -303,7 +304,7 @@ def save_data():
 
 def load_data():
     global balances, blacklist, warnings_db, purchase_history, promo_codes
-    global ratings, rep_cooldowns, total_reps, reaction_roles, starboard_posted, msg_count
+    global ratings, rep_cooldowns, total_reps, reaction_roles, starboard_posted, msg_count, tickets
     if not os.path.exists(DATA_FILE):
         print("[LOAD_DATA] data.json nerastas — pradedame nuo tuščio.")
         return
@@ -321,6 +322,7 @@ def load_data():
         reaction_roles   = {int(k): v for k, v in data.get("reaction_roles", {}).items()}
         starboard_posted = set(data.get("starboard_posted", []))
         msg_count        = {int(k): v for k, v in data.get("msg_count", {}).items()}
+        tickets          = {int(k): v for k, v in data.get("tickets", {}).items()}
         print(f"[LOAD_DATA] Duomenys įkelti iš {DATA_FILE}")
     except Exception as e:
         print(f"[LOAD_DATA] Klaida: {e}")
@@ -561,6 +563,7 @@ class CloseConfirmView(discord.ui.View):
             user_tickets.pop(data["user_id"], None)
             bot_stats["closed"] += 1
             user = interaction.guild.get_member(data["user_id"])
+            save_data()
         await interaction.response.send_message("🔒 Transcript siunčiamas ir kanalas uždaromas...")
         await send_transcript(interaction.channel, user, interaction.guild, data)
         if data:
@@ -775,6 +778,7 @@ class ConfirmPaymentView(discord.ui.View):
         removed = tickets.pop(channel_id, None)
         if removed:
             user_tickets.pop(removed["user_id"], None)
+            save_data()
         try:
             await send_transcript(interaction.channel, user, interaction.guild, data)
             await interaction.channel.delete()
@@ -958,6 +962,7 @@ class TicketSelect(discord.ui.Select):
         ticket_last_msg[channel.id] = created_at
         ticket_spam.setdefault(uid, []).append(created_at)
         bot_stats["tickets_created"] += 1
+        save_data()
 
         is_balance_topup = (category_key == "balansas")
 
@@ -1041,7 +1046,9 @@ async def on_message(message: discord.Message):
                     if any(att.filename.lower().endswith(ext)
                            for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp"]):
                         data["status"] = "waiting_proof"
+                        save_data()
                         staff = message.guild.get_role(STAFF_ROLE_ID)
+                        staff_ping = staff.mention if staff else "@Staff"
                         embed = discord.Embed(
                             title="📸 Mokėjimo įrodymas gautas",
                             description=(
@@ -1055,7 +1062,7 @@ async def on_message(message: discord.Message):
                         )
                         embed.set_footer(text=FOOTER)
                         await message.channel.send(
-                            content=f"🔔 {staff.mention}",
+                            content=f"🔔 {staff_ping}",
                             embed=embed,
                             view=ConfirmPaymentView()
                         )
@@ -2298,6 +2305,7 @@ async def auto_close_inactive():
             if still_data:
                 user_tickets.pop(still_data["user_id"], None)
                 bot_stats["closed"] += 1
+                save_data()
                 u = guild.get_member(still_data["user_id"])
                 await send_transcript(channel, u, guild, still_data)
                 await log_action(guild, "⏰ Auto-close (neaktyvus)",
