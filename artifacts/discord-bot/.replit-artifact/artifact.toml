@@ -10,7 +10,7 @@ name = "Discord Bot"
 paths = ["/discord-bot", "/"]
 
 [services.development]
-run = "python3 bot.py"
+run = "python3 ../../bot.py"
 
 [services.production]
 
