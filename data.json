@@ -10,8 +10,23 @@
   "reaction_roles": {},
   "starboard_posted": [],
   "msg_count": {},
-  "tickets": {},
+  "tickets": {
+    "1486822934361407579": {
+      "user_id": 778620807789412422,
+      "product": "balansas",
+      "order_id": 3872143,
+      "claimed_by": null,
+      "status": "pending",
+      "payment_method": null,
+      "created_at": 1774556611.4784298
+    }
+  },
   "bot_config": {},
-  "xp_data": {},
+  "xp_data": {
+    "778620807789412422": {
+      "xp": 5,
+      "level": 0
+    }
+  },
   "daily_claims": {}
 }
