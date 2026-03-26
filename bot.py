@@ -1942,6 +1942,7 @@ async def cmd_deletepromo(ctx, code: str = None):
     if code not in promo_codes:
         return await ctx.send(f"❌ Kodas `{code}` nerastas.", delete_after=6)
     promo_codes.pop(code)
+    save_data()
     await ctx.send(f"🗑️ Promo kodas `{code}` **ištrintas**.", delete_after=8)
 
 
@@ -2202,6 +2203,7 @@ async def on_message(message: discord.Message):
                         "by": bot.user.id,
                         "timestamp": time.time(),
                     })
+                    save_data()
                 except Exception:
                     pass
                 break
