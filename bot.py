@@ -4500,8 +4500,9 @@ async def cmd_setautoresponse(ctx, action: str = None, keyword: str = None, *, r
 async def cmd_setprefix(ctx, new_prefix: str = None):
     if not ctx.author.guild_permissions.administrator:
         return await ctx.send("❌ Tik administratoriai gali keisti prefiksą.", delete_after=5)
+    pfx = bot_config.get("prefix", "!")
     if not new_prefix:
-        return await ctx.send(f"❌ Naudojimas: `!setprefix <simbolis>` (pvz. `!setprefix ?`)", delete_after=8)
+        return await ctx.send(f"❌ Naudojimas: `{pfx}setprefix <simbolis>` (pvz. `{pfx}setprefix ?`)", delete_after=8)
     if len(new_prefix) > 3:
         return await ctx.send("❌ Prefiksas negali būti ilgesnis nei 3 simboliai.", delete_after=6)
     bot_config["prefix"] = new_prefix
@@ -4532,7 +4533,8 @@ async def cmd_badwords(ctx):
         color=WARN_COLOR,
         timestamp=discord.utils.utcnow()
     )
-    embed.set_footer(text=f"Valdymas: !setbadword add/remove <žodis> • {FOOTER}")
+    pfx2 = bot_config.get("prefix", "!")
+    embed.set_footer(text=f"Valdymas: {pfx2}setbadword add/remove <žodis> • {FOOTER}")
     await ctx.send(embed=embed, delete_after=20)
 
 
@@ -4541,7 +4543,7 @@ async def cmd_autoresponses(ctx):
     if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
         return await ctx.send("❌ Tik admin/staff gali peržiūrėti auto-atsakymus.", delete_after=5)
     if AUTO_RESPONSES:
-        lines = "\n".join(f"• `{k}` → {v}" for k, v in list(AUTO_RESPONSES.items())[:20])
+        lines = "\n".join(f"• `{k}` → {v[:80]}" for k, v in list(AUTO_RESPONSES.items())[:20])
     else:
         lines = "— Nėra auto-atsakymų"
     embed = discord.Embed(
@@ -4550,7 +4552,8 @@ async def cmd_autoresponses(ctx):
         color=MAIN_COLOR,
         timestamp=discord.utils.utcnow()
     )
-    embed.set_footer(text=f"Valdymas: !setautoresponse add/remove <raktažodis> • {FOOTER}")
+    pfx3 = bot_config.get("prefix", "!")
+    embed.set_footer(text=f"Valdymas: {pfx3}setautoresponse add/remove <raktažodis> • {FOOTER}")
     await ctx.send(embed=embed, delete_after=25)
 
 
