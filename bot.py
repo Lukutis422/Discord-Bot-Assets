@@ -4496,6 +4496,64 @@ async def cmd_setautoresponse(ctx, action: str = None, keyword: str = None, *, r
         await ctx.send("❌ Naudojimas: `!setautoresponse add/remove/list <raktažodis> [atsakymas]`", delete_after=10)
 
 
+@bot.command(name="setprefix")
+async def cmd_setprefix(ctx, new_prefix: str = None):
+    if not ctx.author.guild_permissions.administrator:
+        return await ctx.send("❌ Tik administratoriai gali keisti prefiksą.", delete_after=5)
+    if not new_prefix:
+        return await ctx.send(f"❌ Naudojimas: `!setprefix <simbolis>` (pvz. `!setprefix ?`)", delete_after=8)
+    if len(new_prefix) > 3:
+        return await ctx.send("❌ Prefiksas negali būti ilgesnis nei 3 simboliai.", delete_after=6)
+    bot_config["prefix"] = new_prefix
+    save_data()
+    embed = discord.Embed(
+        title="✅ Prefiksas pakeistas",
+        description=f"Naujas prefiksas: **`{new_prefix}`**\nPavyzdys: `{new_prefix}help`",
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="badwords")
+async def cmd_badwords(ctx):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali peržiūrėti draudžiamų žodžių sąrašą.", delete_after=5)
+    words = BAD_WORDS
+    if words:
+        desc = "`, `".join(words)
+        desc = f"`{desc}`"
+    else:
+        desc = "— Sąrašas tuščias"
+    embed = discord.Embed(
+        title=f"🚫 Draudžiami žodžiai ({len(words)} vnt.)",
+        description=desc,
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=f"Valdymas: !setbadword add/remove <žodis> • {FOOTER}")
+    await ctx.send(embed=embed, delete_after=20)
+
+
+@bot.command(name="autoresponses")
+async def cmd_autoresponses(ctx):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali peržiūrėti auto-atsakymus.", delete_after=5)
+    if AUTO_RESPONSES:
+        lines = "\n".join(f"• `{k}` → {v}" for k, v in list(AUTO_RESPONSES.items())[:20])
+    else:
+        lines = "— Nėra auto-atsakymų"
+    embed = discord.Embed(
+        title=f"🤖 Auto-atsakymai ({len(AUTO_RESPONSES)} vnt.)",
+        description=lines,
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=f"Valdymas: !setautoresponse add/remove <raktažodis> • {FOOTER}")
+    await ctx.send(embed=embed, delete_after=25)
+
+
 @bot.command(name="setlevelrole")
 async def cmd_setlevelrole(ctx, level: int = None, role: discord.Role = None):
     if not ctx.author.guild_permissions.administrator:
