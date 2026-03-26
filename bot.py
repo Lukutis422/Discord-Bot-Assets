@@ -478,6 +478,7 @@ class RatingView(discord.ui.View):
             view=self
         )
         ratings.append({"user_id": self.user_id, "stars": stars, "order_id": self.order_id})
+        save_data()
 
         guild = bot.get_guild(self.guild_id)
         if guild and REP_CHANNEL_ID:
@@ -721,6 +722,7 @@ class ConfirmPaymentView(discord.ui.View):
             "product":  category,
             "time":     time.time(),
             "price":    BUY_PRICE,
+            "status":   "pristatyta",
         })
         save_data()
         if user:
@@ -1612,6 +1614,7 @@ async def slash_buy(interaction: discord.Interaction, product: str, promo: str =
     purchase_history.setdefault(interaction.user.id, []).append({
         "order_id": order_id, "product": key,
         "time": time.time(), "price": final_price,
+        "status": "pristatyta",
     })
     save_data()
     asyncio.create_task(_check_vip(interaction.user, interaction.guild))
@@ -1781,6 +1784,7 @@ async def cmd_unblacklist(ctx, member: discord.Member = None):
     if member.id not in blacklist:
         return await ctx.send(f"⚠️ **{member.display_name}** nėra blacklist'e.", delete_after=6)
     blacklist.pop(member.id)
+    save_data()
     embed = discord.Embed(
         title="✅ Vartotojas atblokuotas",
         description=f"**Vartotojas:** {member.mention}\n**Atblokavo:** {ctx.author.mention}",
@@ -2760,6 +2764,7 @@ async def cmd_clearwarnings(ctx, member: discord.Member = None):
     if not member:
         return await ctx.send("❌ Naudojimas: `!clearwarnings @vartotojas`", delete_after=8)
     count = len(warnings_db.pop(member.id, []))
+    save_data()
     await ctx.send(f"✅ Ištrinta **{count}** įspėjimų iš {member.mention}.")
     await log_action(ctx.guild, "🗑️ Įspėjimai ištrinti",
                      f"**Narys:** {member.mention} | **Kiekis:** `{count}` | **Staff:** {ctx.author.mention}",
@@ -3328,17 +3333,15 @@ async def rotate_status():
 
 @bot.command(name="reactionrole", aliases=["rr"])
 @commands.has_permissions(manage_roles=True)
-async def cmd_reactionrole(ctx, channel: discord.TextChannel = None, emoji: str = None, role: discord.Role = None):
-    if not channel or not emoji or not role:
-        return await ctx.send("❌ Naudojimas: `!reactionrole #kanalas EMOJI @rolė`", delete_after=10)
+async def cmd_reactionrole(ctx, channel: discord.TextChannel = None, msg_id: int = None, emoji: str = None, role: discord.Role = None):
+    if not channel or not msg_id or not emoji or not role:
+        return await ctx.send(
+            "❌ Naudojimas: `!reactionrole #kanalas ŽINUTĖS_ID EMOJI @rolė`\n"
+            "💡 Žinutės ID: Dešiniu peles mygtuku ant žinutės → Kopijuoti ID (įjunkite Kūrėjo režimą Nustatymuose).",
+            delete_after=15
+        )
     try:
-        msg_id_input = None
-        async for msg in channel.history(limit=1):
-            msg_id_input = msg.id
-        if not msg_id_input:
-            return await ctx.send("❌ Kanalas tuščias — nėra žinutės.", delete_after=6)
-
-        target_msg = await channel.fetch_message(msg_id_input)
+        target_msg = await channel.fetch_message(msg_id)
         await target_msg.add_reaction(emoji)
         reaction_roles.setdefault(target_msg.id, {})[emoji] = role.id
         save_data()
@@ -3346,15 +3349,17 @@ async def cmd_reactionrole(ctx, channel: discord.TextChannel = None, emoji: str 
             title="✅ Reaction role nustatyta",
             description=(
                 f"**Kanalas:** {channel.mention}\n"
+                f"**Žinutė ID:** `{target_msg.id}`\n"
                 f"**Emoji:** {emoji}\n"
-                f"**Rolė:** {role.mention}\n"
-                f"**Žinutė ID:** `{target_msg.id}`\n\n"
+                f"**Rolė:** {role.mention}\n\n"
                 f"Nariai reaguodami su {emoji} gaus {role.mention} rolę."
             ),
             color=SUCCESS_COLOR
         )
         embed.set_footer(text=FOOTER)
         await ctx.send(embed=embed)
+    except discord.NotFound:
+        await ctx.send("❌ Žinutė nerasta. Patikrinkite kanalą ir ID.", delete_after=8)
     except discord.HTTPException:
         await ctx.send("❌ Neteisingas emoji arba kita klaida.", delete_after=8)
 
@@ -3586,11 +3591,13 @@ async def cmd_findticket(ctx, member: discord.Member = None):
     if history:
         lines = []
         for h in reversed(history[-15:]):
-            ts = int(h.get("time", 0))
-            oid = h.get("order_id", "?")
-            prod = h.get("product", "?")
+            ts    = int(h.get("time", 0))
+            oid   = h.get("order_id", "?")
+            prod  = h.get("product", "?")
             price = h.get("price", 0.0)
-            lines.append(f"`#{oid}` • **{prod}** • `{price:.2f} €` • <t:{ts}:R>")
+            stat  = h.get("status", "nežinoma")
+            stat_icon = "✅" if stat == "pristatyta" else "⏳"
+            lines.append(f"`#{oid}` • **{prod}** • `{price:.2f} €` • {stat_icon} `{stat}` • <t:{ts}:R>")
         embed.add_field(
             name=f"📦 Pirkimų istorija ({len(history)} viso)",
             value="\n".join(lines),
