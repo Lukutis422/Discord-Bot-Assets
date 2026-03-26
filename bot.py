@@ -25,8 +25,8 @@ HELP_CHANNEL_ID    = 1485764398248235089
 PAYPAL_EMAIL   = "tavo@email.com"
 BANK_IBAN      = "LTxxxx xxxx xxxx xxxx"
 BANK_RECIPIENT = "LT MARKET"
-LTC_ADDRESS    = "LTC_ADRESAS_ČIIA"
-SOL_ADDRESS    = "SOL_ADRESAS_ČIIA"
+ETH_ADDRESS    = "0xCcd4cd678da9125F44012438fA884ccd1E6B2b2b"
+SOL_ADDRESS    = "DbnF9SViN3MWnaafKYGvtBs21boYNAM8ndQaqHEWiFbL"
 BUY_PRICE      = 5.00  # Numatytoji kaina /buy komandai (€)
 
 MAIN_COLOR    = discord.Color.from_rgb(0, 170, 255)
