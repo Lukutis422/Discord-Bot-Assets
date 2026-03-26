@@ -692,7 +692,8 @@ async def send_rating_request(user: discord.Member | None, guild_id: int, order_
                 "Paspauskite žvaigždutę žemiau — tai užima tik sekundę!\n\n"
                 "Jūsų nuomonė padeda mums tobulėti. 🙏"
             ),
-            color=discord.Color.gold()
+            color=discord.Color.gold(),
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await user.send(embed=embed, view=RatingView(guild_id, order_id, user.id))
@@ -736,6 +737,44 @@ class CloseConfirmView(discord.ui.View):
 
 
 # ==================================================
+# DELIVERY DONE VIEW — posted after staff claims ticket
+# ==================================================
+class DeliveryDoneView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Baigta pristatyti ✅", style=discord.ButtonStyle.success, emoji="📦", custom_id="ticket:delivery_done")
+    async def delivery_done(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Tik staff gali pažymėti kaip pristatyta.", ephemeral=True)
+        data = tickets.get(interaction.channel.id)
+        if data and data.get("status") == "delivered":
+            return await interaction.response.send_message("⚠️ Šis užsakymas jau pažymėtas kaip pristatytas.", ephemeral=True)
+
+        button.disabled = True
+        button.label = "✅ Pristatyta"
+        await interaction.response.edit_message(view=self)
+
+        done_embed = discord.Embed(
+            title="📦 Pristatymas Patvirtintas",
+            description=(
+                f"{interaction.user.mention} patvirtino, kad užsakymas baigtas.\n\n"
+                "✅ Produktas turėtų būti pristatytas. Jei gavote produktą — ačiū!\n"
+                "❓ Problemos atveju — naudokite 🔔 Informuoti arba susisiekite su staff."
+            ),
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
+        )
+        done_embed.add_field(name="👤 Staff", value=interaction.user.mention, inline=True)
+        if data:
+            done_embed.add_field(name="🧾 Užsakymo nr.", value=f"`#{data.get('order_id', '?')}`", inline=True)
+        done_embed.set_footer(text=FOOTER)
+        await interaction.channel.send(embed=done_embed)
+        await log_action(interaction.guild, "📦 Baigta pristatyti",
+                         f"**Kanalas:** {interaction.channel.name}\n**Staff:** {interaction.user.mention}")
+
+
+# ==================================================
 # TICKET BUTTONS (persistent)
 # ==================================================
 class TicketButtons(discord.ui.View):
@@ -760,6 +799,27 @@ class TicketButtons(discord.ui.View):
         button.disabled = True
         button.style = discord.ButtonStyle.secondary
         await interaction.response.edit_message(view=self)
+
+        claim_embed = discord.Embed(
+            title="🔒 Ticket Apsiimtas",
+            description=(
+                f"{interaction.user.mention} apsiėmė šį ticket'ą ir pradėjo jį tvarkyti.\n\n"
+                "⏳ **Prašome palaukti** — netrukus bus aptarnauti."
+            ),
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
+        )
+        claim_embed.add_field(name="👤 Staff", value=interaction.user.mention, inline=True)
+        claim_embed.add_field(name="📋 Kanalas", value=interaction.channel.mention, inline=True)
+        claim_embed.add_field(
+            name="📦 Kategorija",
+            value=data.get("product", "Nežinoma") if data else "Nežinoma",
+            inline=True
+        )
+        claim_embed.set_thumbnail(url=interaction.user.display_avatar.url)
+        claim_embed.set_footer(text=f"Jei kyla problemų — naudokite 🔔 Informuoti • {FOOTER}")
+        await interaction.channel.send(embed=claim_embed, view=DeliveryDoneView())
+
         await log_action(interaction.guild, "🔒 Ticket apsiimtas",
                          f"**Kanalas:** {interaction.channel.name}\n**Staff:** {interaction.user.mention}")
         print(f"[CLAIM] {interaction.user} apsiėmė {interaction.channel.name}")
@@ -895,7 +955,8 @@ class ConfirmPaymentView(discord.ui.View):
                     "🙏 Ačiū, kad pirkote **LT MARKET**!\n"
                     "Kilus klausimų — susisiekite su staff."
                 ),
-                color=SUCCESS_COLOR
+                color=SUCCESS_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             dm_embed.set_footer(text=FOOTER)
             if user:
@@ -965,7 +1026,8 @@ class PaymentView(discord.ui.View):
                 "2️⃣ Atsiųskite ekrano kopiją čia\n"
                 "3️⃣ Palaukite staff patvirtinimo"
             ),
-            color=discord.Color.from_rgb(0, 112, 186)
+            color=discord.Color.from_rgb(0, 112, 186),
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -986,7 +1048,8 @@ class PaymentView(discord.ui.View):
                 "2️⃣ Atsiųskite pavedimo ekrano kopiją\n"
                 "3️⃣ Palaukite staff patvirtinimo"
             ),
-            color=discord.Color.from_rgb(0, 150, 100)
+            color=discord.Color.from_rgb(0, 150, 100),
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -1005,7 +1068,8 @@ class PaymentView(discord.ui.View):
                 "2️⃣ Paspauskite žemiau kai nusiuntėte\n"
                 "3️⃣ Staff patvirtins galutinai"
             ),
-            color=discord.Color.from_rgb(180, 180, 180)
+            color=discord.Color.from_rgb(180, 180, 180),
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await interaction.response.send_message(embed=embed, view=CryptoSentView("LTC"), ephemeral=True)
@@ -1024,7 +1088,8 @@ class PaymentView(discord.ui.View):
                 "2️⃣ Paspauskite žemiau kai nusiuntėte\n"
                 "3️⃣ Staff patvirtins galutinai"
             ),
-            color=discord.Color.from_rgb(153, 69, 255)
+            color=discord.Color.from_rgb(153, 69, 255),
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await interaction.response.send_message(embed=embed, view=CryptoSentView("Solana"), ephemeral=True)
@@ -1609,7 +1674,7 @@ def build_giveaway_embed(prize: str, end_time: float, participants: set, ended: 
             "🖱️ Spausk mygtuką žemiau, kad dalyvauti!"
         )
         color = discord.Color.gold()
-        embed = discord.Embed(title=title, description=desc, color=color)
+        embed = discord.Embed(title=title, description=desc, color=color, timestamp=discord.utils.utcnow())
         embed.set_footer(text=f"🎉 Giveaway aktyvus • {FOOTER}")
     return embed
 
@@ -2554,7 +2619,8 @@ async def slash_balansas(interaction: discord.Interaction):
             f"**Standartinė kaina:** `{BUY_PRICE:.2f} €`{sale_line}\n\n"
             "Balansą galite papildyti atidarę ticket'ą ir pasirinkę **💰 Papildyti balansą**."
         ),
-        color=discord.Color.gold() if bal > 0 else MAIN_COLOR
+        color=discord.Color.gold() if bal > 0 else MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_thumbnail(url=interaction.user.display_avatar.url)
     embed.set_footer(text=FOOTER)
@@ -2925,18 +2991,43 @@ async def cmd_ban(ctx, member: discord.Member = None, *, reason: str = "Nenurody
         await member.ban(reason=f"{ctx.author}: {reason}", delete_message_days=1)
     except discord.Forbidden:
         return await ctx.send("❌ Neturiu teisių uždrausti šio nario.", delete_after=6)
+    ban_bar = "🟥🟥🟥🟥🟥"
     embed = discord.Embed(
-        title="🔨 Narys uždraustas",
-        description=f"**Narys:** {member.mention}\n**Priežastis:** {reason}\n**Uždraudė:** {ctx.author.mention}",
-        color=DANGER_COLOR
+        title="🔨 Narys Uždraustas",
+        description=(
+            f"**Narys:** {member.mention} (`{member.id}`)\n"
+            f"**Priežastis:** {reason}\n"
+            f"**Uždraudė:** {ctx.author.mention}"
+        ),
+        color=DANGER_COLOR,
+        timestamp=discord.utils.utcnow()
     )
-    embed.set_footer(text=FOOTER)
+    embed.add_field(
+        name="🚨 Bausmė",
+        value=f"{ban_bar}\n**Permanentinis banas** — nariui uždrausta prisijungti.",
+        inline=False
+    )
+    embed.add_field(name="👤 Nario paskyrėjas", value=f"`{member.top_role.name}`", inline=True)
+    embed.add_field(name="📅 Sukūrė paskyrą", value=f"<t:{int(member.created_at.timestamp())}:R>", inline=True)
+    embed.add_field(name="📥 Prisijungė", value=f"<t:{int(member.joined_at.timestamp())}:R>" if member.joined_at else "Nežinoma", inline=True)
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text=f"Vartotojo ID: {member.id} • {FOOTER}")
     await ctx.send(embed=embed)
     await log_action(ctx.guild, "🔨 Ban",
-                     f"**Narys:** {member} (`{member.id}`) | **Priežastis:** {reason} | **Staff:** {ctx.author.mention}",
+                     f"**Narys:** {member.mention} (`{member.id}`) | **Priežastis:** {reason} | **Staff:** {ctx.author.mention}",
                      DANGER_COLOR)
     try:
-        dm = discord.Embed(title="🔨 Uždraustas serveryje", description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}", color=DANGER_COLOR)
+        dm = discord.Embed(
+            title="🔨 Uždraustas serveryje",
+            description=(
+                f"**Serveris:** {ctx.guild.name}\n"
+                f"**Priežastis:** {reason}\n\n"
+                "Jei manote, kad tai klaida — susisiekite su administracija."
+            ),
+            color=DANGER_COLOR,
+            timestamp=discord.utils.utcnow()
+        )
+        dm.set_footer(text=FOOTER)
         await member.send(embed=dm)
     except Exception:
         pass
@@ -3299,27 +3390,53 @@ async def cmd_ping(ctx):
 
 @bot.command(name="lb", aliases=["topbuyers", "pirkejai"])
 async def cmd_lb(ctx):
-    if not purchase_history:
-        return await ctx.send("📭 Dar nėra pirkimų duomenų.", delete_after=6)
-    sorted_buyers = sorted(
-        purchase_history.items(),
-        key=lambda x: len(x[1]),
-        reverse=True
-    )[:10]
     medals = ["🥇", "🥈", "🥉"]
-    lines = []
-    for i, (uid, hist) in enumerate(sorted_buyers):
-        member = ctx.guild.get_member(uid)
-        name = member.display_name if member else f"ID:{uid}"
-        medal = medals[i] if i < 3 else f"`{i+1}.`"
-        total_spent = sum(h.get("price", 0) for h in hist)
-        lines.append(f"{medal} **{name}** — `{len(hist)}` pirkimų • `{total_spent:.2f} €`")
     embed = discord.Embed(
-        title="🏆 LT MARKET — Top Pirkėjai",
-        description="\n".join(lines),
+        title="🏆 LT MARKET — Lyderių Lenta",
         color=discord.Color.gold(),
         timestamp=discord.utils.utcnow()
     )
+
+    # — Top Pirkėjai —
+    if purchase_history:
+        sorted_buyers = sorted(purchase_history.items(), key=lambda x: len(x[1]), reverse=True)[:10]
+        buy_lines = []
+        for i, (uid, hist) in enumerate(sorted_buyers):
+            member = ctx.guild.get_member(uid)
+            name   = member.display_name if member else f"<@{uid}>"
+            medal  = medals[i] if i < 3 else f"`{i+1}.`"
+            spent  = sum(h.get("price", 0) for h in hist)
+            buy_lines.append(f"{medal} **{name}** — `{len(hist)}` pirkimų • `{spent:.2f} €`")
+        embed.add_field(name="🛒 Top Pirkėjai", value="\n".join(buy_lines), inline=False)
+    else:
+        embed.add_field(name="🛒 Top Pirkėjai", value="*Dar nėra duomenų*", inline=False)
+
+    # — Top Rep Nariai (daugiausia įvertinimų palikę) —
+    if ratings:
+        from collections import Counter
+        rep_counts = Counter(r["user_id"] for r in ratings)
+        top_raters = rep_counts.most_common(5)
+        rep_lines = []
+        for i, (uid, count) in enumerate(top_raters):
+            member  = ctx.guild.get_member(uid)
+            name    = member.display_name if member else f"<@{uid}>"
+            medal   = medals[i] if i < 3 else f"`{i+1}.`"
+            user_r  = [r for r in ratings if r["user_id"] == uid]
+            avg_s   = sum(r["stars"] for r in user_r) / len(user_r)
+            stars_b = "⭐" * round(avg_s) + "☆" * (5 - round(avg_s))
+            rep_lines.append(f"{medal} **{name}** — {stars_b} `{avg_s:.1f}` · `{count}` atsil.")
+        embed.add_field(
+            name=f"⭐ Top Rep Nariai  (iš viso: {total_reps} rep)",
+            value="\n".join(rep_lines),
+            inline=False
+        )
+    else:
+        embed.add_field(
+            name=f"⭐ Rep (iš viso: {total_reps})",
+            value="*Dar nėra atsiliepimų*",
+            inline=False
+        )
+
     embed.set_footer(text=f"Iš viso pirkimų: {bot_stats['total_sales']} • {FOOTER}")
     await ctx.send(embed=embed)
 
@@ -4696,6 +4813,7 @@ async def on_ready():
     load_data()
     bot.add_view(TicketPanel())
     bot.add_view(TicketButtons())
+    bot.add_view(DeliveryDoneView())
     bot.add_view(PaymentView())
     bot.add_view(ConfirmPaymentView())
     guild = discord.Object(id=GUILD_ID)
