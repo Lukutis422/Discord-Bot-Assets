@@ -449,7 +449,7 @@ async def log_action(guild: discord.Guild, title: str | None, desc: str | None, 
     if not ch:
         return
     if embed is None:
-        embed = discord.Embed(title=title, description=desc, color=color)
+        embed = discord.Embed(title=title, description=desc, color=color, timestamp=discord.utils.utcnow())
         embed.set_footer(text=FOOTER)
     await ch.send(embed=embed)
 
@@ -528,7 +528,8 @@ async def check_low_stock(guild: discord.Guild, kategorija: str):
                 f"Papildykite sandėlį naudodami:\n"
                 f"`!addstock {kategorija} <produktas>`"
             ),
-            color=WARN_COLOR
+            color=WARN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         mention = staff.mention if staff else ""
@@ -575,7 +576,8 @@ async def send_transcript(channel: discord.TextChannel, user: discord.Member | N
                     f"Jūsų ticket'o **#{channel.name}** pokalbio istorija.\n\n"
                     "Saugokite šį failą kaip įrodymą."
                 ),
-                color=MAIN_COLOR
+                color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             dm_embed.set_footer(text=FOOTER)
             await user.send(embed=dm_embed, file=discord.File(file_bytes, filename=filename))
@@ -589,7 +591,8 @@ async def send_transcript(channel: discord.TextChannel, user: discord.Member | N
             log_embed = discord.Embed(
                 title="📋 Ticket Transcript išsaugotas",
                 description=f"**Kanalas:** #{channel.name}\n**Vartotojas:** {user.mention if user else 'Nežinomas'}",
-                color=MAIN_COLOR
+                color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             log_embed.set_footer(text=FOOTER)
             await log_ch.send(embed=log_embed, file=discord.File(file_bytes, filename=filename))
@@ -622,7 +625,8 @@ class RatingView(discord.ui.View):
             embed=discord.Embed(
                 title="✅ Ačiū už įvertinimą!",
                 description=f"Jūs įvertinote: **{stars}** ⭐ — {STAR_LABELS[stars]}\n\nTai padeda mums tobulėti!",
-                color=STAR_COLORS[stars]
+                color=STAR_COLORS[stars],
+                timestamp=discord.utils.utcnow()
             ).set_footer(text=FOOTER),
             view=self
         )
@@ -831,7 +835,8 @@ class TicketButtons(discord.ui.View):
         embed = discord.Embed(
             title="⚠️ Uždaryti ticket?",
             description="Ar tikrai norite uždaryti? Kanalas bus ištrintas.",
-            color=DANGER_COLOR
+            color=DANGER_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await interaction.response.send_message(embed=embed, view=CloseConfirmView())
@@ -866,7 +871,8 @@ class CryptoSentView(discord.ui.View):
                 "⏳ **Jungiamasi prie tinklo...**\n"
                 "📡 Ieškoma transakcijos..."
             ),
-            color=WARN_COLOR
+            color=WARN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         checking_embed.set_footer(text=FOOTER)
         msg = await interaction.channel.send(embed=checking_embed)
@@ -891,7 +897,8 @@ class CryptoSentView(discord.ui.View):
                 "Staff peržiūrės transakciją ir patvirtins mokėjimą.\n\n"
                 "⚠️ *Tai gali užtrukti kelias minutes.*"
             ),
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         result_embed.set_footer(text=FOOTER)
         await msg.edit(embed=result_embed)
@@ -1125,7 +1132,8 @@ class TicketSelect(discord.ui.Select):
                     f"**Priežastis:** {reason}\n\n"
                     "Dėl klaidų susisiekite su serverio administracija."
                 ),
-                color=DANGER_COLOR
+                color=DANGER_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             embed.set_footer(text=FOOTER)
             return await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -1140,7 +1148,8 @@ class TicketSelect(discord.ui.Select):
                     f"Šiandien jau sukūrėte **{TICKET_DAILY_LIMIT}** ticket'ų.\n"
                     "Palaukite iki rytojaus arba kreipkitės į staff tiesiogiai."
                 ),
-                color=WARN_COLOR
+                color=WARN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             embed.set_footer(text=FOOTER)
             return await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -1251,7 +1260,8 @@ class TicketSelect(discord.ui.Select):
                 "📸 Po apmokėjimo **atsiųskite įrodymą čia** —\n"
                 "botas automatiškai informuos staff."
             ),
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         pay_embed.set_footer(text=FOOTER)
         await channel.send(embed=pay_embed, view=PaymentView())
@@ -1302,7 +1312,8 @@ async def on_message(message: discord.Message):
                                 f"`{data.get('payment_method') or 'Nenurodyta'}`\n\n"
                                 "✅ Staff, patikrinkite ir patvirtinkite žemiau."
                             ),
-                            color=MAIN_COLOR
+                            color=MAIN_COLOR,
+                            timestamp=discord.utils.utcnow()
                         )
                         embed.set_footer(text=FOOTER)
                         await message.channel.send(
@@ -1361,7 +1372,8 @@ async def on_message(message: discord.Message):
             async with message.channel.typing():
                 await asyncio.sleep(1)
             embed = discord.Embed(
-                title=result["title"], description=result["desc"], color=MAIN_COLOR
+                title=result["title"], description=result["desc"], color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             embed.set_footer(text=FOOTER)
             await message.reply(embed=embed, mention_author=False)
@@ -1378,13 +1390,15 @@ async def on_message(message: discord.Message):
             await asyncio.sleep(1)
         if result:
             embed = discord.Embed(
-                title=result["title"], description=result["desc"], color=MAIN_COLOR
+                title=result["title"], description=result["desc"], color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
         else:
             embed = discord.Embed(
                 title="🤖 LT MARKET Asistantas",
                 description=AI_FALLBACK,
-                color=MAIN_COLOR
+                color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
         embed.set_footer(text=FOOTER)
         await message.reply(embed=embed, mention_author=False)
@@ -1409,7 +1423,8 @@ async def bal(ctx, member: discord.Member = None):
     embed = discord.Embed(
         title="💰 Balansas",
         description=f"**{target.display_name}** balansas:\n\n**`{amount:.2f} €`**",
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_thumbnail(url=target.display_avatar.url)
     embed.set_footer(text=FOOTER)
@@ -1427,7 +1442,8 @@ async def addbal(ctx, member: discord.Member, amount: float):
             f"**{member.mention}** balansas padidintas **+{amount:.2f} €**\n"
             f"**Naujas balansas:** `{balances[member.id]:.2f} €`"
         ),
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1448,7 +1464,8 @@ async def removebal(ctx, member: discord.Member, amount: float):
             f"**{member.mention}** balansas sumažintas **-{amount:.2f} €**\n"
             f"**Naujas balansas:** `{balances[member.id]:.2f} €`"
         ),
-        color=WARN_COLOR
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1477,7 +1494,8 @@ async def addstock(ctx, kategorija: str, *, item: str):
             f"📝 **Produktas:** `{item}`\n"
             f"📊 **Iš viso sandėlyje:** `{len(products[key])}` vnt."
         ),
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1507,7 +1525,7 @@ async def viewstock(ctx, kategorija: str = None):
         else:
             items_list = "\n".join(f"`{i+1}.` `{item}`" for i, item in enumerate(stock))
             desc = f"📦 **{key.capitalize()}** — `{len(stock)}` vnt.\n\n{items_list}"
-        embed = discord.Embed(title=f"📦 Sandėlis — {key.capitalize()}", description=desc, color=MAIN_COLOR)
+        embed = discord.Embed(title=f"📦 Sandėlis — {key.capitalize()}", description=desc, color=MAIN_COLOR, timestamp=discord.utils.utcnow())
     else:
         lines = []
         for k, v in products.items():
@@ -1519,7 +1537,8 @@ async def viewstock(ctx, kategorija: str = None):
         embed = discord.Embed(
             title="📦 Pilnas Sandėlis",
             description="\n\n".join(lines) if lines else "Sandėlis tuščias.",
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1550,7 +1569,8 @@ async def removestock(ctx, kategorija: str, numeris: int):
             f"📝 **Pašalintas:** `{removed_item}`\n"
             f"📊 **Liko sandėlyje:** `{len(stock)}` vnt."
         ),
-        color=WARN_COLOR
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1573,7 +1593,8 @@ async def clearstock(ctx, kategorija: str):
     embed = discord.Embed(
         title="🗑️ Sandėlis išvalytas",
         description=f"**Kategorija:** `{key}`\n**Ištrinta:** `{count}` produktų.",
-        color=DANGER_COLOR
+        color=DANGER_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1601,7 +1622,8 @@ async def show_stats(ctx):
             f"{stars_bar} `{avg_rating:.1f}/5` iš `{len(ratings)}` įvertinimų\n\n"
             f"**📦 Sandėlis:**\n{stock_info}"
         ),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -1614,13 +1636,15 @@ async def ask(ctx, *, question: str):
     result = get_ai_response(question)
     if result:
         embed = discord.Embed(
-            title=result["title"], description=result["desc"], color=MAIN_COLOR
+            title=result["title"], description=result["desc"], color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
     else:
         embed = discord.Embed(
             title="🤖 LT MARKET Asistantas",
             description=AI_FALLBACK,
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
     embed.set_footer(text=FOOTER)
     await ctx.reply(embed=embed, mention_author=False)
@@ -1902,7 +1926,8 @@ async def slash_buy(interaction: discord.Interaction, product: str, promo: str =
                 f"**Jūsų produktas:**\n```{item}```\n\n"
                 "🙏 Ačiū, kad pirkote **LT MARKET**!"
             ),
-            color=SUCCESS_COLOR
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         dm_embed.set_footer(text=FOOTER)
         await interaction.user.send(embed=dm_embed)
@@ -1976,6 +2001,7 @@ class EmbedModal(discord.ui.Modal, title="📝 Sukurti Embed"):
             title=self.embed_title.value,
             description=self.embed_description.value,
             color=color,
+            timestamp=discord.utils.utcnow()
         )
         footer_text = self.embed_footer.value.strip() or FOOTER
         embed.set_footer(text=footer_text)
@@ -2030,7 +2056,8 @@ async def cmd_blacklist(ctx, member: discord.Member = None, *, reason: str = "Ne
             f"**Priežastis:** {reason}\n"
             f"**Užblokavo:** {ctx.author.mention}"
         ),
-        color=DANGER_COLOR
+        color=DANGER_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2039,7 +2066,8 @@ async def cmd_blacklist(ctx, member: discord.Member = None, *, reason: str = "Ne
         dm_embed = discord.Embed(
             title="🚫 Užblokuotas — LT MARKET",
             description=f"Jūs buvote įtrauktas į **blacklist'ą**.\n\n**Priežastis:** {reason}\n\nDėl klaidų kreipkitės į administraciją.",
-            color=DANGER_COLOR
+            color=DANGER_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         dm_embed.set_footer(text=FOOTER)
         await member.send(embed=dm_embed)
@@ -2060,7 +2088,8 @@ async def cmd_unblacklist(ctx, member: discord.Member = None):
     embed = discord.Embed(
         title="✅ Vartotojas atblokuotas",
         description=f"**Vartotojas:** {member.mention}\n**Atblokavo:** {ctx.author.mention}",
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2081,7 +2110,8 @@ async def cmd_bans(ctx):
     embed = discord.Embed(
         title=f"🚫 Blacklist ({len(blacklist)} vartotojai)",
         description="\n".join(lines),
-        color=DANGER_COLOR
+        color=DANGER_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2107,7 +2137,8 @@ async def cmd_history(ctx, member: discord.Member = None):
     embed = discord.Embed(
         title=f"🧾 Pirkimų istorija — {target.display_name}",
         description="\n".join(lines) + (f"\n\n*Rodoma paskutiniai {min(10, len(history))} iš {len(history)}*" if len(history) > 1 else ""),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2130,7 +2161,8 @@ async def cmd_userinfo(ctx, member: discord.Member = None):
 
     embed = discord.Embed(
         title=f"👤 Vartotojo info — {target.display_name}",
-        color=DANGER_COLOR if bl else MAIN_COLOR
+        color=DANGER_COLOR if bl else MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_thumbnail(url=target.display_avatar.url)
     embed.add_field(name="💰 Balansas", value=f"`{bal:.2f} €`", inline=True)
@@ -2164,7 +2196,8 @@ async def _check_vip(member: discord.Member, guild: discord.Guild):
                         f"Įveikėte **{VIP_PURCHASE_THRESHOLD} pirkimų** slenkstį ir gavote **VIP** rolę.\n"
                         "Naudokitės privilegijomis ir ačiū už lojalumą! 🙏"
                     ),
-                    color=discord.Color.gold()
+                    color=discord.Color.gold(),
+                    timestamp=discord.utils.utcnow()
                 )
                 embed.set_footer(text=FOOTER)
                 await member.send(embed=embed)
@@ -2195,7 +2228,8 @@ async def cmd_createpromo(ctx, code: str = None, discount: int = None, uses: int
             f"**Panaudojimai:** {uses_text}\n"
             f"**Sukūrė:** {ctx.author.mention}"
         ),
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2231,7 +2265,8 @@ async def cmd_promos(ctx):
     embed = discord.Embed(
         title=f"🏷️ Aktyvūs promo kodai ({len(promo_codes)})",
         description="\n".join(lines),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2253,7 +2288,8 @@ async def slash_kaina(interaction: discord.Interaction):
             "📌 Pirkti galite per `/buy` arba ticket'ą.\n"
             "💳 **Mokėjimai:** PayPal | Bankas | LTC | SOL"
         ),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await interaction.response.send_message(embed=embed, ephemeral=False)
@@ -2290,7 +2326,8 @@ async def cmd_mute(ctx, member: discord.Member = None, duration: str = "10m", *,
             f"**Priežastis:** {reason}\n"
             f"**Nutildė:** {ctx.author.mention}"
         ),
-        color=WARN_COLOR
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2301,7 +2338,8 @@ async def cmd_mute(ctx, member: discord.Member = None, duration: str = "10m", *,
         dm = discord.Embed(
             title="🔇 Nutildintas — LT MARKET",
             description=f"**Trukmė:** `{duration}`\n**Priežastis:** {reason}",
-            color=WARN_COLOR
+            color=WARN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         dm.set_footer(text=FOOTER)
         await member.send(embed=dm)
@@ -2322,7 +2360,8 @@ async def cmd_unmute(ctx, member: discord.Member = None):
     embed = discord.Embed(
         title="🔊 Nutildinimas atšauktas",
         description=f"**Vartotojas:** {member.mention}\n**Atšaukė:** {ctx.author.mention}",
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2360,7 +2399,8 @@ async def cmd_poll(ctx, *, raw: str = None):
     embed = discord.Embed(
         title=f"📊 {question}",
         description="\n".join(desc_lines),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=f"Sukūrė: {ctx.author.display_name} • {FOOTER}")
     msg = await ctx.send(embed=embed)
@@ -2404,7 +2444,8 @@ async def update_stats_channel():
                 f"**📦 Sandėlis:**\n{stock_lines}\n\n"
                 f"🏷️ **Aktyvūs promo kodai:** `{len(promo_codes)}`"
             ),
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=f"Atnaujinta: {discord.utils.utcnow().strftime('%H:%M:%S')} • {FOOTER}")
 
@@ -2534,7 +2575,8 @@ async def auto_close_inactive():
                                         f"**{UNCLAIMED_REMIND_MIN} min.**\n"
                                         "Prašome apsiimti kuo greičiau!"
                                     ),
-                                    color=WARN_COLOR
+                                    color=WARN_COLOR,
+                                    timestamp=discord.utils.utcnow()
                                 )
                                 remind_embed.set_footer(text=FOOTER)
                                 await channel.send(content=staff_role.mention, embed=remind_embed)
@@ -2569,7 +2611,8 @@ async def auto_close_inactive():
                     "Kanalas bus **automatiškai uždarytas** po 60 sekundžių.\n\n"
                     "Jei vis dar reikia pagalbos — parašykite žinutę dabar."
                 ),
-                color=WARN_COLOR
+                color=WARN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             warn_embed.set_footer(text=FOOTER)
             try:
@@ -2703,7 +2746,8 @@ async def cmd_mystats(ctx, member: discord.Member = None):
             if ss['claimed'] > 0 else
             f"🔒 **Apsiimta ticket'ų:** `0`\n📦 **Pristatyta:** `0`"
         ),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_thumbnail(url=target.display_avatar.url)
     embed.set_footer(text=FOOTER)
@@ -2725,7 +2769,8 @@ async def cmd_staffstats(ctx):
     embed = discord.Embed(
         title="📊 Visos staff statistikos",
         description="\n".join(lines),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2754,7 +2799,8 @@ async def cmd_sale(ctx, discount: int = None, minutes: int = 60):
             f"**Baigiasi:** <t:{int(ends_at)}:R>\n\n"
             f"Pirkite per `/buy` arba atidarykite ticket'ą!"
         ),
-        color=discord.Color.from_rgb(255, 69, 0)
+        color=discord.Color.from_rgb(255, 69, 0),
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2774,7 +2820,8 @@ async def _end_sale_after(seconds: int, guild: discord.Guild):
             embed = discord.Embed(
                 title="⏰ Akcija baigėsi",
                 description="Kainos grįžo į normalų lygį.",
-                color=WARN_COLOR
+                color=WARN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
             embed.set_footer(text=FOOTER)
             await log_ch.send(embed=embed)
@@ -2811,7 +2858,8 @@ async def slash_taisykles(interaction: discord.Interaction):
             "**8.** 🔒 Taisyklių pažeidimas gali lemti blacklist'ą ir draudimą naudotis paslaugomis.\n\n"
             "*Pirkdami mūsų serveryje, sutinkate su aukščiau išvardytomis taisyklėmis.*"
         ),
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await interaction.response.send_message(embed=embed)
@@ -2821,7 +2869,8 @@ async def slash_taisykles(interaction: discord.Interaction):
 async def slash_faq(interaction: discord.Interaction):
     embed = discord.Embed(
         title="❓ LT MARKET — FAQ",
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     faq_items = [
         ("Kaip pirkti?",
@@ -2878,7 +2927,8 @@ async def on_member_join(member: discord.Member):
                         f"Atstatykite rankiniu būdu kai grėsmė praeis.\n\n"
                         f"Staff: {staff.mention if staff else ''}"
                     ),
-                    color=DANGER_COLOR
+                    color=DANGER_COLOR,
+                    timestamp=discord.utils.utcnow()
                 )
                 raid_embed.set_footer(text=FOOTER)
                 await log_ch.send(embed=raid_embed)
@@ -2904,7 +2954,8 @@ async def on_member_join(member: discord.Member):
                         f"Tu esi **{member.guild.member_count}**-as narys!\n\n"
                         "Norėdami pirkti — eikite į panel kanalą ir atidarykite ticket'ą."
                     ),
-                    color=SUCCESS_COLOR
+                    color=SUCCESS_COLOR,
+                    timestamp=discord.utils.utcnow()
                 )
                 wembed.set_thumbnail(url=member.display_avatar.url)
                 wembed.set_footer(text=FOOTER)
@@ -2930,7 +2981,8 @@ async def on_member_join(member: discord.Member):
                 "Atidarykite ticket'ą arba parašykite į pagalbos kanalą.\n\n"
                 "*Ačiū, kad esate su mumis!* 🙏"
             ),
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         embed.set_thumbnail(url=member.guild.icon.url if member.guild.icon else None)
@@ -2960,7 +3012,8 @@ async def cmd_kick(ctx, member: discord.Member = None, *, reason: str = "Nenurod
     embed = discord.Embed(
         title="👢 Narys išmestas",
         description=f"**Narys:** {member.mention}\n**Priežastis:** {reason}\n**Išmetė:** {ctx.author.mention}",
-        color=WARN_COLOR
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -2968,7 +3021,7 @@ async def cmd_kick(ctx, member: discord.Member = None, *, reason: str = "Nenurod
                      f"**Narys:** {member} | **Priežastis:** {reason} | **Staff:** {ctx.author.mention}",
                      WARN_COLOR)
     try:
-        dm = discord.Embed(title="👢 Išmestas iš serverio", description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}", color=WARN_COLOR)
+        dm = discord.Embed(title="👢 Išmestas iš serverio", description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}", color=WARN_COLOR, timestamp=discord.utils.utcnow())
         await member.send(embed=dm)
     except Exception:
         pass
@@ -3051,7 +3104,8 @@ async def cmd_unban(ctx, *, user_input: str = None):
         embed = discord.Embed(
             title="✅ Narys atblokuotas",
             description=f"**Narys:** {user.mention} (`{user.id}`)\n**Atblokavo:** {ctx.author.mention}",
-            color=SUCCESS_COLOR
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await ctx.send(embed=embed)
@@ -3102,7 +3156,8 @@ async def cmd_warn(ctx, member: discord.Member = None, *, reason: str = "Nenurod
         dm = discord.Embed(
             title="⚠️ Gavote įspėjimą",
             description=f"**Serveris:** {ctx.guild.name}\n**Priežastis:** {reason}\n**Iš viso įspėjimų:** `{count}`",
-            color=WARN_COLOR
+            color=WARN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         dm.set_footer(text=FOOTER)
         await member.send(embed=dm)
@@ -3133,7 +3188,8 @@ async def cmd_warnings(ctx, member: discord.Member = None):
     embed = discord.Embed(
         title=f"⚠️ Įspėjimai — {target.display_name} ({len(warns)})",
         description="\n".join(lines),
-        color=WARN_COLOR
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -3195,7 +3251,8 @@ async def cmd_lock(ctx, channel: discord.TextChannel = None):
     embed = discord.Embed(
         title="🔒 Kanalas užrakintas",
         description=f"**Kanalas:** {ch.mention}\n**Užrakino:** {ctx.author.mention}",
-        color=DANGER_COLOR
+        color=DANGER_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -3213,7 +3270,8 @@ async def cmd_unlock(ctx, channel: discord.TextChannel = None):
     embed = discord.Embed(
         title="🔓 Kanalas atrakintas",
         description=f"**Kanalas:** {ch.mention}\n**Atrakino:** {ctx.author.mention}",
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -3236,7 +3294,7 @@ async def cmd_serverinfo(ctx):
     humans   = g.member_count - bots
     online   = sum(1 for m in g.members if m.status != discord.Status.offline)
 
-    embed = discord.Embed(title=f"📊 {g.name} — Serverio info", color=MAIN_COLOR)
+    embed = discord.Embed(title=f"📊 {g.name} — Serverio info", color=MAIN_COLOR, timestamp=discord.utils.utcnow())
     if g.icon:
         embed.set_thumbnail(url=g.icon.url)
     embed.add_field(name="👑 Savininkas",     value=g.owner.mention if g.owner else "—", inline=True)
@@ -3259,7 +3317,8 @@ async def cmd_avatar(ctx, member: discord.Member = None):
     target = member or ctx.author
     embed = discord.Embed(
         title=f"🖼️ {target.display_name} — Avatras",
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_image(url=target.display_avatar.url)
     embed.add_field(name="Parsisiųsti", value=f"[PNG]({target.display_avatar.with_format('png').url}) • [JPG]({target.display_avatar.with_format('jpeg').url}) • [WEBP]({target.display_avatar.with_format('webp').url})")
@@ -3274,7 +3333,8 @@ async def cmd_roleinfo(ctx, role: discord.Role = None):
     members_with_role = len(role.members)
     embed = discord.Embed(
         title=f"🎭 Rolės info — {role.name}",
-        color=role.color if role.color.value else MAIN_COLOR
+        color=role.color if role.color.value else MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.add_field(name="🆔 ID",           value=f"`{role.id}`",                                inline=True)
     embed.add_field(name="👥 Nariai",        value=f"`{members_with_role}`",                     inline=True)
@@ -3290,7 +3350,7 @@ async def cmd_roleinfo(ctx, role: discord.Role = None):
 async def cmd_memberinfo(ctx, member: discord.Member = None):
     target = member or ctx.author
     roles  = [r.mention for r in reversed(target.roles) if r != ctx.guild.default_role]
-    embed  = discord.Embed(title=f"👤 {target.display_name}", color=target.color if target.color.value else MAIN_COLOR)
+    embed  = discord.Embed(title=f"👤 {target.display_name}", color=target.color if target.color.value else MAIN_COLOR, timestamp=discord.utils.utcnow())
     embed.set_thumbnail(url=target.display_avatar.url)
     embed.add_field(name="🆔 ID",        value=f"`{target.id}`",                                     inline=True)
     embed.add_field(name="🤖 Botas?",    value="Taip" if target.bot else "Ne",                        inline=True)
@@ -3310,7 +3370,7 @@ async def cmd_memberinfo(ctx, member: discord.Member = None):
 @bot.command(name="coin", aliases=["flip"])
 async def cmd_coin(ctx):
     result = random.choice(["🪙 **Galva!**", "🪙 **Uodega!**"])
-    embed = discord.Embed(title="🪙 Monetos metimas", description=result, color=MAIN_COLOR)
+    embed = discord.Embed(title="🪙 Monetos metimas", description=result, color=MAIN_COLOR, timestamp=discord.utils.utcnow())
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
 
@@ -3322,7 +3382,8 @@ async def cmd_dice(ctx, sides: int = 6):
     embed = discord.Embed(
         title="🎲 Kauliuko metimas",
         description=f"Metamas **d{sides}** — rezultatas: **{result}**",
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -3339,7 +3400,7 @@ async def cmd_8ball(ctx, *, question: str = None):
     if not question:
         return await ctx.send("❌ Užduokite klausimą: `!8ball Klausimas?`", delete_after=6)
     answer = random.choice(EIGHT_BALL_ANSWERS)
-    embed = discord.Embed(color=MAIN_COLOR)
+    embed = discord.Embed(color=MAIN_COLOR, timestamp=discord.utils.utcnow())
     embed.add_field(name="❓ Klausimas", value=question, inline=False)
     embed.add_field(name="🎱 Atsakymas", value=answer,   inline=False)
     embed.set_footer(text=FOOTER)
@@ -3357,7 +3418,8 @@ async def cmd_choose(ctx, *, options: str = None):
     embed = discord.Embed(
         title="🎯 Pasirinkau!",
         description=f"**{picked}**",
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=f"Iš {len(choices)} variantų • {FOOTER}")
     await ctx.send(embed=embed)
@@ -3574,7 +3636,8 @@ async def cmd_suggest(ctx, *, text: str = None):
     embed = discord.Embed(
         title=f"💡 Siūlymas #{sid}",
         description=f">>> {text}",
-        color=0xf1c40f
+        color=0xf1c40f,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
     embed.add_field(name="📊 Balsai", value="👍 `0` • 👎 `0`  [░░░░░░░░░░] 0%", inline=False)
@@ -3705,7 +3768,7 @@ async def cmd_top(ctx):
     if not msg_count:
         return await ctx.send("📊 Dar nėra duomenų.", delete_after=6)
     sorted_members = sorted(msg_count.items(), key=lambda x: x[1], reverse=True)[:10]
-    embed = discord.Embed(title="📊 Aktyviausi nariai", color=MAIN_COLOR)
+    embed = discord.Embed(title="📊 Aktyviausi nariai", color=MAIN_COLOR, timestamp=discord.utils.utcnow())
     medals = ["🥇", "🥈", "🥉"]
     lines = []
     for i, (uid, count) in enumerate(sorted_members):
@@ -3833,7 +3896,8 @@ async def cmd_reactionrole(ctx, channel: discord.TextChannel = None, msg_id: int
                 f"**Rolė:** {role.mention}\n\n"
                 f"Nariai reaguodami su {emoji} gaus {role.mention} rolę."
             ),
-            color=SUCCESS_COLOR
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         await ctx.send(embed=embed)
@@ -3978,7 +4042,8 @@ async def on_member_update(before: discord.Member, after: discord.Member):
                         f"**{after.mention}** padidino serverį su **Nitro Boost**! 💜\n\n"
                         "Dėkojame už palaikymą — jūs gausite specialią rolę ir prieigą prie išskirtinių kanalų!"
                     ),
-                    color=0xf47fff
+                    color=0xf47fff,
+                    timestamp=discord.utils.utcnow()
                 )
                 embed.set_thumbnail(url=after.display_avatar.url)
                 embed.set_footer(text=FOOTER)
@@ -4034,7 +4099,8 @@ async def cmd_dmrole(ctx, role: discord.Role = None, *, message: str = None):
             f"❌ **Nepavyko:** `{failed}`\n"
             f"**Iš viso narių:** `{len(members_with_role)}`"
         ),
-        color=SUCCESS_COLOR if failed == 0 else WARN_COLOR
+        color=SUCCESS_COLOR if failed == 0 else WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     result.set_footer(text=FOOTER)
     await status_msg.edit(content=None, embed=result)
@@ -4051,7 +4117,8 @@ async def cmd_findticket(ctx, member: discord.Member = None):
 
     embed = discord.Embed(
         title=f"🔍 Pirkimų istorija — {target.display_name}",
-        color=MAIN_COLOR
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_thumbnail(url=target.display_avatar.url)
 
@@ -4197,7 +4264,8 @@ async def cmd_set(ctx, key: str = None, *, value: str = None):
         embed = discord.Embed(
             title="⚙️ Galimi nustatymai",
             description=f"Naudojimas: `{prefix}set <nustatymas> <reikšmė>`\n\n{keys_list}",
-            color=MAIN_COLOR
+            color=MAIN_COLOR,
+            timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text=FOOTER)
         return await ctx.send(embed=embed)
@@ -4277,7 +4345,7 @@ async def cmd_setup(ctx):
     await asyncio.sleep(1)
 
     for cfg_key, t, prompt in steps:
-        p_embed = discord.Embed(description=f"**{prompt}**", color=MAIN_COLOR)
+        p_embed = discord.Embed(description=f"**{prompt}**", color=MAIN_COLOR, timestamp=discord.utils.utcnow())
         p_embed.set_footer(text="skip — praleisti  •  cancel — nutraukti")
         await ctx.send(embed=p_embed)
         try:
@@ -4341,7 +4409,8 @@ async def cmd_addcategory(ctx, name: str = None, emoji: str = "📦"):
     embed = discord.Embed(
         title="✅ Kategorija pridėta",
         description=f"{emoji} **{label}** (`{key}`) sėkmingai pridėta į ticket meniu.",
-        color=SUCCESS_COLOR
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
@@ -4434,7 +4503,7 @@ async def cmd_setautoresponse(ctx, action: str = None, keyword: str = None, *, r
             lines = "\n".join(f"• `{k}` → {v}" for k, v in list(AUTO_RESPONSES.items())[:15])
         else:
             lines = "— Nėra auto-atsakymų"
-        embed = discord.Embed(title="🤖 Auto-atsakymai", description=lines, color=MAIN_COLOR)
+        embed = discord.Embed(title="🤖 Auto-atsakymai", description=lines, color=MAIN_COLOR, timestamp=discord.utils.utcnow())
         embed.set_footer(text=FOOTER)
         await ctx.send(embed=embed, delete_after=20)
     else:
@@ -4463,7 +4532,7 @@ async def cmd_levelroles(ctx):
     for lvl, rid in sorted(lr.items(), key=lambda x: int(x[0])):
         role = ctx.guild.get_role(int(rid))
         lines.append(f"**Lygis {lvl}** → {role.mention if role else f'`{rid}` (nerasta)'}")
-    embed = discord.Embed(title="🎭 Lygio Rolės", description="\n".join(lines), color=MAIN_COLOR)
+    embed = discord.Embed(title="🎭 Lygio Rolės", description="\n".join(lines), color=MAIN_COLOR, timestamp=discord.utils.utcnow())
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
 
