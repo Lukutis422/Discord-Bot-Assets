@@ -4,29 +4,13 @@
   "warnings_db": {},
   "purchase_history": {},
   "promo_codes": {},
-  "ratings": [
-    {
-      "user_id": 778620807789412422,
-      "stars": 5,
-      "order_id": 9784607
-    }
-  ],
+  "ratings": [],
   "rep_cooldowns": {},
   "total_reps": 0,
   "reaction_roles": {},
   "starboard_posted": [],
   "msg_count": {},
-  "tickets": {
-    "1486801228758253770": {
-      "user_id": 778620807789412422,
-      "product": "užsisakyti",
-      "order_id": 6150321,
-      "claimed_by": "69_dlight",
-      "status": "pending",
-      "payment_method": "PayPal",
-      "created_at": 1774551436.5595875
-    }
-  },
+  "tickets": {},
   "bot_config": {},
   "xp_data": {},
   "daily_claims": {}

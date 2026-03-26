@@ -1281,130 +1281,6 @@ class TicketPanel(discord.ui.View):
 
 
 # ==================================================
-# ON MESSAGE
-# ==================================================
-@bot.event
-async def on_message(message: discord.Message):
-    if message.author.bot:
-        return
-
-    await bot.process_commands(message)
-
-    # ── MOKĖJIMO ĮRODYMO APTIKIMAS ──
-    if message.channel.id in tickets:
-        data = tickets[message.channel.id]
-        if (message.author.id == data["user_id"]
-                and data.get("status") not in ("delivered", "closed")):
-            if message.attachments:
-                for att in message.attachments:
-                    if any(att.filename.lower().endswith(ext)
-                           for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp"]):
-                        data["status"] = "waiting_proof"
-                        save_data()
-                        staff = message.guild.get_role(STAFF_ROLE_ID)
-                        staff_ping = staff.mention if staff else "@Staff"
-                        embed = discord.Embed(
-                            title="📸 Mokėjimo įrodymas gautas",
-                            description=(
-                                f"**Vartotojas:** {message.author.mention}\n"
-                                f"**Užsakymo nr:** `#{data['order_id']}`\n"
-                                f"**Apmokėjimo būdas:** "
-                                f"`{data.get('payment_method') or 'Nenurodyta'}`\n\n"
-                                "✅ Staff, patikrinkite ir patvirtinkite žemiau."
-                            ),
-                            color=MAIN_COLOR,
-                            timestamp=discord.utils.utcnow()
-                        )
-                        embed.set_footer(text=FOOTER)
-                        await message.channel.send(
-                            content=f"🔔 {staff_ping}",
-                            embed=embed,
-                            view=ConfirmPaymentView()
-                        )
-                        await log_action(message.guild, "📸 Įrodymas gautas",
-                                         f"**Kanalas:** {message.channel.mention}\n"
-                                         f"**Vartotojas:** {message.author.mention}")
-                        print(f"[PROOF] #{data['order_id']} — {message.author}")
-                        break
-
-    # ── REP SISTEMA ──
-    if REP_CHANNEL_ID and message.channel.id == REP_CHANNEL_ID:
-        if "+rep" in message.content.lower():
-            global total_reps
-            now  = time.time()
-            last = rep_cooldowns.get(message.author.id, 0)
-            if now - last < REP_COOLDOWN:
-                remaining = int((REP_COOLDOWN - (now - last)) / 3600)
-                await message.reply(
-                    f"⏳ Rep galima rašyti kartą per 24h. Liko: `~{remaining}h`",
-                    delete_after=5
-                )
-                return
-            rep_cooldowns[message.author.id] = now
-            total_reps += 1
-            save_data()
-            bar_filled = min(10, total_reps % 10 or 10)
-            bar = "🟨" * bar_filled + "⬛" * (10 - bar_filled)
-            embed = discord.Embed(
-                title="⭐ Naujas atsiliepimas!",
-                description=(
-                    f"{message.author.mention} paliko teigiamą atsiliepimą!\n\n"
-                    f"**Iš viso atsiliepimų:** `{total_reps}`\n"
-                    f"{bar}\n\n"
-                    f"*Ačiū, kad palaikote LT MARKET! 🙏*"
-                ),
-                color=discord.Color.gold(),
-                timestamp=discord.utils.utcnow()
-            )
-            embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
-            embed.set_footer(text=FOOTER)
-            await message.channel.send(embed=embed)
-
-    # ── AI PAGALBOS KANALAS ──
-    if HELP_CHANNEL_ID and message.channel.id == HELP_CHANNEL_ID:
-        now  = time.time()
-        last = ai_cooldowns.get(message.author.id, 0)
-        if now - last < AI_COOLDOWN:
-            return
-        result = get_ai_response(message.content)
-        if result:
-            ai_cooldowns[message.author.id] = now
-            async with message.channel.typing():
-                await asyncio.sleep(1)
-            embed = discord.Embed(
-                title=result["title"], description=result["desc"], color=MAIN_COLOR,
-                timestamp=discord.utils.utcnow()
-            )
-            embed.set_footer(text=FOOTER)
-            await message.reply(embed=embed, mention_author=False)
-
-    # ── BOTO PAMINĖJIMAS ──
-    if bot.user in message.mentions and not message.author.bot:
-        now  = time.time()
-        last = ai_cooldowns.get(message.author.id, 0)
-        if now - last < AI_COOLDOWN:
-            return
-        ai_cooldowns[message.author.id] = now
-        result = get_ai_response(message.content)
-        async with message.channel.typing():
-            await asyncio.sleep(1)
-        if result:
-            embed = discord.Embed(
-                title=result["title"], description=result["desc"], color=MAIN_COLOR,
-                timestamp=discord.utils.utcnow()
-            )
-        else:
-            embed = discord.Embed(
-                title="🤖 LT MARKET Asistantas",
-                description=AI_FALLBACK,
-                color=MAIN_COLOR,
-                timestamp=discord.utils.utcnow()
-            )
-        embed.set_footer(text=FOOTER)
-        await message.reply(embed=embed, mention_author=False)
-
-
-# ==================================================
 # KOMANDOS (!prefix)
 # ==================================================
 @bot.command()
@@ -2521,7 +2397,7 @@ async def on_message(message: discord.Message):
             if bad in content_lower:
                 try:
                     await message.delete()
-                    warn_msg = await message.channel.send(
+                    await message.channel.send(
                         f"⚠️ {message.author.mention} — **draudžiamas žodis** ištrintas.",
                         delete_after=8
                     )
@@ -2542,6 +2418,116 @@ async def on_message(message: discord.Message):
                     except Exception:
                         pass
                     break
+
+    # ── MOKĖJIMO ĮRODYMO APTIKIMAS ──
+    if message.channel.id in tickets:
+        data = tickets[message.channel.id]
+        if (message.author.id == data["user_id"]
+                and data.get("status") not in ("delivered", "closed")):
+            if message.attachments:
+                for att in message.attachments:
+                    if any(att.filename.lower().endswith(ext)
+                           for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp"]):
+                        data["status"] = "waiting_proof"
+                        save_data()
+                        staff = message.guild.get_role(STAFF_ROLE_ID)
+                        staff_ping = staff.mention if staff else "@Staff"
+                        proof_embed = discord.Embed(
+                            title="📸 Mokėjimo įrodymas gautas",
+                            description=(
+                                f"**Vartotojas:** {message.author.mention}\n"
+                                f"**Užsakymo nr:** `#{data['order_id']}`\n"
+                                f"**Apmokėjimo būdas:** "
+                                f"`{data.get('payment_method') or 'Nenurodyta'}`\n\n"
+                                "✅ Staff, patikrinkite ir patvirtinkite žemiau."
+                            ),
+                            color=MAIN_COLOR,
+                            timestamp=discord.utils.utcnow()
+                        )
+                        proof_embed.set_footer(text=FOOTER)
+                        await message.channel.send(
+                            content=f"🔔 {staff_ping}",
+                            embed=proof_embed,
+                            view=ConfirmPaymentView()
+                        )
+                        await log_action(message.guild, "📸 Įrodymas gautas",
+                                         f"**Kanalas:** {message.channel.mention}\n"
+                                         f"**Vartotojas:** {message.author.mention}")
+                        break
+
+    # ── REP SISTEMA ──
+    if REP_CHANNEL_ID and message.channel.id == REP_CHANNEL_ID:
+        if "+rep" in content_lower:
+            global total_reps
+            now_rep  = time.time()
+            last_rep = rep_cooldowns.get(message.author.id, 0)
+            if now_rep - last_rep < REP_COOLDOWN:
+                remaining_h = int((REP_COOLDOWN - (now_rep - last_rep)) / 3600)
+                await message.reply(
+                    f"⏳ Rep galima rašyti kartą per 24h. Liko: `~{remaining_h}h`",
+                    delete_after=5
+                )
+            else:
+                rep_cooldowns[message.author.id] = now_rep
+                total_reps += 1
+                save_data()
+                bar_filled = min(10, total_reps % 10 or 10)
+                bar = "🟨" * bar_filled + "⬛" * (10 - bar_filled)
+                rep_embed = discord.Embed(
+                    title="⭐ Naujas atsiliepimas!",
+                    description=(
+                        f"{message.author.mention} paliko teigiamą atsiliepimą!\n\n"
+                        f"**Iš viso atsiliepimų:** `{total_reps}`\n"
+                        f"{bar}\n\n"
+                        f"*Ačiū, kad palaikote LT MARKET! 🙏*"
+                    ),
+                    color=discord.Color.gold(),
+                    timestamp=discord.utils.utcnow()
+                )
+                rep_embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
+                rep_embed.set_footer(text=FOOTER)
+                await message.channel.send(embed=rep_embed)
+
+    # ── AI PAGALBOS KANALAS ──
+    if HELP_CHANNEL_ID and message.channel.id == HELP_CHANNEL_ID:
+        now_ai  = time.time()
+        last_ai = ai_cooldowns.get(message.author.id, 0)
+        if now_ai - last_ai >= AI_COOLDOWN:
+            result = get_ai_response(message.content)
+            if result:
+                ai_cooldowns[message.author.id] = now_ai
+                async with message.channel.typing():
+                    await asyncio.sleep(1)
+                ai_embed = discord.Embed(
+                    title=result["title"], description=result["desc"], color=MAIN_COLOR,
+                    timestamp=discord.utils.utcnow()
+                )
+                ai_embed.set_footer(text=FOOTER)
+                await message.reply(embed=ai_embed, mention_author=False)
+
+    # ── BOTO PAMINĖJIMAS ──
+    if bot.user in message.mentions:
+        now_ai  = time.time()
+        last_ai = ai_cooldowns.get(message.author.id, 0)
+        if now_ai - last_ai >= AI_COOLDOWN:
+            ai_cooldowns[message.author.id] = now_ai
+            result = get_ai_response(message.content)
+            async with message.channel.typing():
+                await asyncio.sleep(1)
+            if result:
+                mention_embed = discord.Embed(
+                    title=result["title"], description=result["desc"], color=MAIN_COLOR,
+                    timestamp=discord.utils.utcnow()
+                )
+            else:
+                mention_embed = discord.Embed(
+                    title="🤖 LT MARKET Asistantas",
+                    description=AI_FALLBACK,
+                    color=MAIN_COLOR,
+                    timestamp=discord.utils.utcnow()
+                )
+            mention_embed.set_footer(text=FOOTER)
+            await message.reply(embed=mention_embed, mention_author=False)
 
     await bot.process_commands(message)
 
