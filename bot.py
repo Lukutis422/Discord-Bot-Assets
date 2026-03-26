@@ -8,6 +8,7 @@ import asyncio
 import time
 import io
 import datetime
+import json
 
 load_dotenv()
 TOKEN = os.getenv("TOKEN")
@@ -25,6 +26,7 @@ HELP_CHANNEL_ID    = 1485764398248235089
 PAYPAL_EMAIL   = "tavo@email.com"
 BANK_IBAN      = "LTxxxx xxxx xxxx xxxx"
 BANK_RECIPIENT = "LT MARKET"
+LTC_ADDRESS    = "LTC_ADRESAS_CIA"
 ETH_ADDRESS    = "0xCcd4cd678da9125F44012438fA884ccd1E6B2b2b"
 SOL_ADDRESS    = "DbnF9SViN3MWnaafKYGvtBs21boYNAM8ndQaqHEWiFbL"
 BUY_PRICE      = 5.00  # Numatytoji kaina /buy komandai (€)
@@ -48,8 +50,12 @@ STATS_UPDATE_INTERVAL  = 600    # Statistikos kanalo atnaujinimas (sek)
 VIP_ROLE_ID      = 0   # Pakeiskite į savo VIP rolės ID
 MEMBER_ROLE_ID   = 0   # Pakeiskite į savo "Narys" rolės ID
 STATS_CHANNEL_ID = 0   # Pakeiskite į statistikos kanalo ID
-WELCOME_CHANNEL_ID   = 0  # Pakeiskite į welcome kanalo ID
+WELCOME_CHANNEL_ID    = 0  # Pakeiskite į welcome kanalo ID
 SUGGESTION_CHANNEL_ID = 0  # Pakeiskite į siūlymų kanalo ID
+STARBOARD_CHANNEL_ID  = 0  # Pakeiskite į starboard kanalo ID
+STARBOARD_THRESHOLD   = 3  # Kiek ⭐ reikia patekti į starboard
+BOOST_ROLE_ID         = 0  # Rolė už serverio boost'inimą
+BOOST_CHANNEL_ID      = 0  # Kanalas kuriame sveikinamas boosteris
 UNCLAIMED_REMIND_MIN = 30   # Po kiek minučių ping'inti staff dėl neapsiimto ticket'o
 
 ANTI_SPAM_MESSAGES   = 5    # Kiek žinučių per langą = spam
@@ -110,6 +116,10 @@ spam_tracker     = {}   # user_id -> [timestamps]
 msg_count        = {}   # user_id -> message count
 suggestions      = {}   # suggestion_id -> {msg_id, ch_id, author_id, text, status, up, down}
 suggestion_seq   = [0]  # mutable counter for suggestion IDs
+reaction_roles   = {}   # message_id -> {emoji: role_id}
+starboard_posted = set() # message_ids already on starboard
+
+DATA_FILE = "data.json"
 
 AUTO_RESPONSES = {
     "discord.gg":    "🚫 Reklamuoti kitų serverių draudžiama!",
@@ -264,6 +274,62 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 # ==================================================
 def is_staff(member: discord.Member) -> bool:
     return any(r.id == STAFF_ROLE_ID for r in member.roles)
+
+
+# ==================================================
+# DUOMENŲ IŠSAUGOJIMAS / ĮKĖLIMAS (JSON)
+# ==================================================
+def save_data():
+    global total_reps
+    try:
+        data = {
+            "balances":         {str(k): v for k, v in balances.items()},
+            "blacklist":        {str(k): v for k, v in blacklist.items()},
+            "warnings_db":      {str(k): v for k, v in warnings_db.items()},
+            "purchase_history": {str(k): v for k, v in purchase_history.items()},
+            "promo_codes":      promo_codes,
+            "ratings":          ratings,
+            "rep_cooldowns":    {str(k): v for k, v in rep_cooldowns.items()},
+            "total_reps":       total_reps,
+            "reaction_roles":   {str(k): v for k, v in reaction_roles.items()},
+            "starboard_posted": list(starboard_posted),
+            "msg_count":        {str(k): v for k, v in msg_count.items()},
+        }
+        with open(DATA_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+    except Exception as e:
+        print(f"[SAVE_DATA] Klaida: {e}")
+
+
+def load_data():
+    global balances, blacklist, warnings_db, purchase_history, promo_codes
+    global ratings, rep_cooldowns, total_reps, reaction_roles, starboard_posted, msg_count
+    if not os.path.exists(DATA_FILE):
+        print("[LOAD_DATA] data.json nerastas — pradedame nuo tuščio.")
+        return
+    try:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        balances         = {int(k): v for k, v in data.get("balances", {}).items()}
+        blacklist        = {int(k): v for k, v in data.get("blacklist", {}).items()}
+        warnings_db      = {int(k): v for k, v in data.get("warnings_db", {}).items()}
+        purchase_history = {int(k): v for k, v in data.get("purchase_history", {}).items()}
+        promo_codes      = data.get("promo_codes", {})
+        ratings          = data.get("ratings", [])
+        rep_cooldowns    = {int(k): v for k, v in data.get("rep_cooldowns", {}).items()}
+        total_reps       = data.get("total_reps", 0)
+        reaction_roles   = {int(k): v for k, v in data.get("reaction_roles", {}).items()}
+        starboard_posted = set(data.get("starboard_posted", []))
+        msg_count        = {int(k): v for k, v in data.get("msg_count", {}).items()}
+        print(f"[LOAD_DATA] Duomenys įkelti iš {DATA_FILE}")
+    except Exception as e:
+        print(f"[LOAD_DATA] Klaida: {e}")
+
+
+@tasks.loop(minutes=5)
+async def auto_save():
+    save_data()
+    print("[AUTO_SAVE] Duomenys išsaugoti.")
 
 
 async def log_action(guild: discord.Guild, title: str | None, desc: str | None, color=MAIN_COLOR, embed: discord.Embed = None):
@@ -656,6 +722,7 @@ class ConfirmPaymentView(discord.ui.View):
             "time":     time.time(),
             "price":    BUY_PRICE,
         })
+        save_data()
         if user:
             asyncio.create_task(_check_vip(user, interaction.guild))
         dm_ok = True
@@ -1011,6 +1078,7 @@ async def on_message(message: discord.Message):
                 return
             rep_cooldowns[message.author.id] = now
             total_reps += 1
+            save_data()
             embed = discord.Embed(
                 title="⭐ Naujas atsiliepimas!",
                 description=(
@@ -1104,6 +1172,7 @@ async def addbal(ctx, member: discord.Member, amount: float):
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
+    save_data()
     await log_action(ctx.guild, "💰 Balansas papildytas",
                      f"**Vartotojas:** {member.mention}\n**Suma:** +{amount:.2f} €\n"
                      f"**Staff:** {ctx.author.mention}")
@@ -1124,6 +1193,7 @@ async def removebal(ctx, member: discord.Member, amount: float):
     )
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
+    save_data()
     await log_action(ctx.guild, "💰 Balansas sumažintas",
                      f"**Vartotojas:** {member.mention}\n**Suma:** -{amount:.2f} €\n"
                      f"**Staff:** {ctx.author.mention}")
@@ -1543,6 +1613,7 @@ async def slash_buy(interaction: discord.Interaction, product: str, promo: str =
         "order_id": order_id, "product": key,
         "time": time.time(), "price": final_price,
     })
+    save_data()
     asyncio.create_task(_check_vip(interaction.user, interaction.guild))
 
     dm_ok = True
@@ -1676,6 +1747,7 @@ async def cmd_blacklist(ctx, member: discord.Member = None, *, reason: str = "Ne
     if member.id in blacklist:
         return await ctx.send(f"⚠️ **{member.display_name}** jau blacklist'e.", delete_after=6)
     blacklist[member.id] = {"reason": reason, "by": ctx.author.id, "timestamp": time.time()}
+    save_data()
     embed = discord.Embed(
         title="🚫 Vartotojas užblokuotas",
         description=(
@@ -1837,6 +1909,7 @@ async def cmd_createpromo(ctx, code: str = None, discount: int = None, uses: int
         return await ctx.send("❌ Nuolaida turi būti tarp 1–100%.", delete_after=6)
     code = code.upper().strip()
     promo_codes[code] = {"discount_pct": discount, "uses_left": uses, "created_by": ctx.author.id}
+    save_data()
     uses_text = f"`{uses}`" if uses > 0 else "**Neribota**"
     embed = discord.Embed(
         title="🏷️ Promo kodas sukurtas",
@@ -2622,6 +2695,7 @@ async def cmd_warn(ctx, member: discord.Member = None, *, reason: str = "Nenurod
     warnings_db.setdefault(member.id, []).append({
         "reason": reason, "by": ctx.author.id, "timestamp": time.time()
     })
+    save_data()
     count = len(warnings_db[member.id])
     embed = discord.Embed(
         title="⚠️ Įspėjimas",
@@ -3247,10 +3321,300 @@ async def rotate_status():
 
 
 # ==================================================
+# ═══════════════════════════════════════════════════
+#         REACTION ROLES
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.command(name="reactionrole", aliases=["rr"])
+@commands.has_permissions(manage_roles=True)
+async def cmd_reactionrole(ctx, channel: discord.TextChannel = None, emoji: str = None, role: discord.Role = None):
+    if not channel or not emoji or not role:
+        return await ctx.send("❌ Naudojimas: `!reactionrole #kanalas EMOJI @rolė`", delete_after=10)
+    try:
+        msg_id_input = None
+        async for msg in channel.history(limit=1):
+            msg_id_input = msg.id
+        if not msg_id_input:
+            return await ctx.send("❌ Kanalas tuščias — nėra žinutės.", delete_after=6)
+
+        target_msg = await channel.fetch_message(msg_id_input)
+        await target_msg.add_reaction(emoji)
+        reaction_roles.setdefault(target_msg.id, {})[emoji] = role.id
+        save_data()
+        embed = discord.Embed(
+            title="✅ Reaction role nustatyta",
+            description=(
+                f"**Kanalas:** {channel.mention}\n"
+                f"**Emoji:** {emoji}\n"
+                f"**Rolė:** {role.mention}\n"
+                f"**Žinutė ID:** `{target_msg.id}`\n\n"
+                f"Nariai reaguodami su {emoji} gaus {role.mention} rolę."
+            ),
+            color=SUCCESS_COLOR
+        )
+        embed.set_footer(text=FOOTER)
+        await ctx.send(embed=embed)
+    except discord.HTTPException:
+        await ctx.send("❌ Neteisingas emoji arba kita klaida.", delete_after=8)
+
+
+@bot.command(name="reactionroleid", aliases=["rrid"])
+@commands.has_permissions(manage_roles=True)
+async def cmd_reactionrole_id(ctx, channel: discord.TextChannel = None, msg_id: int = None, emoji: str = None, role: discord.Role = None):
+    if not channel or not msg_id or not emoji or not role:
+        return await ctx.send("❌ Naudojimas: `!reactionroleid #kanalas ŽINUTĖS_ID EMOJI @rolė`", delete_after=10)
+    try:
+        target_msg = await channel.fetch_message(msg_id)
+        await target_msg.add_reaction(emoji)
+        reaction_roles.setdefault(target_msg.id, {})[emoji] = role.id
+        save_data()
+        await ctx.send(f"✅ Reaction role nustatyta — {emoji} → {role.mention}", delete_after=8)
+    except discord.HTTPException:
+        await ctx.send("❌ Neteisingas emoji, žinutė nerasta arba kita klaida.", delete_after=8)
+
+
+@bot.command(name="removereactionrole", aliases=["rrremove"])
+@commands.has_permissions(manage_roles=True)
+async def cmd_removereactionrole(ctx, msg_id: int = None, emoji: str = None):
+    if not msg_id or not emoji:
+        return await ctx.send("❌ Naudojimas: `!removereactionrole ŽINUTĖS_ID EMOJI`", delete_after=8)
+    if msg_id in reaction_roles and emoji in reaction_roles[msg_id]:
+        del reaction_roles[msg_id][emoji]
+        if not reaction_roles[msg_id]:
+            del reaction_roles[msg_id]
+        save_data()
+        await ctx.send(f"✅ Reaction role {emoji} pašalinta.", delete_after=6)
+    else:
+        await ctx.send("❌ Toks reaction role nerastas.", delete_after=6)
+
+
+@bot.event
+async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+    if payload.user_id == bot.user.id:
+        return
+    guild = bot.get_guild(payload.guild_id)
+    if not guild:
+        return
+
+    msg_id  = payload.message_id
+    emoji   = str(payload.emoji)
+    member  = guild.get_member(payload.user_id)
+    if not member or member.bot:
+        return
+
+    if msg_id in reaction_roles and emoji in reaction_roles[msg_id]:
+        role = guild.get_role(reaction_roles[msg_id][emoji])
+        if role:
+            try:
+                await member.add_roles(role, reason="Reaction role")
+            except Exception:
+                pass
+
+    if STARBOARD_CHANNEL_ID and emoji == "⭐":
+        channel = guild.get_channel(payload.channel_id)
+        if channel and channel.id != STARBOARD_CHANNEL_ID:
+            try:
+                msg = await channel.fetch_message(msg_id)
+                star_reaction = discord.utils.get(msg.reactions, emoji="⭐")
+                star_count = star_reaction.count if star_reaction else 0
+
+                if star_count >= STARBOARD_THRESHOLD and msg_id not in starboard_posted:
+                    starboard_ch = guild.get_channel(STARBOARD_CHANNEL_ID)
+                    if starboard_ch:
+                        embed = discord.Embed(
+                            description=msg.content or "*(žinutė be teksto)*",
+                            color=0xf1c40f,
+                            timestamp=msg.created_at
+                        )
+                        embed.set_author(name=msg.author.display_name, icon_url=msg.author.display_avatar.url)
+                        embed.add_field(name="📌 Originalas", value=f"[Eiti]({msg.jump_url})", inline=True)
+                        embed.add_field(name="📋 Kanalas",    value=msg.channel.mention,        inline=True)
+                        if msg.attachments:
+                            embed.set_image(url=msg.attachments[0].url)
+                        embed.set_footer(text=f"⭐ {star_count} | {FOOTER}")
+                        await starboard_ch.send(embed=embed)
+                        starboard_posted.add(msg_id)
+                        save_data()
+            except Exception:
+                pass
+
+
+@bot.event
+async def on_raw_reaction_remove(payload: discord.RawReactionActionEvent):
+    if payload.user_id == bot.user.id:
+        return
+    guild = bot.get_guild(payload.guild_id)
+    if not guild:
+        return
+
+    msg_id = payload.message_id
+    emoji  = str(payload.emoji)
+    member = guild.get_member(payload.user_id)
+    if not member or member.bot:
+        return
+
+    if msg_id in reaction_roles and emoji in reaction_roles[msg_id]:
+        role = guild.get_role(reaction_roles[msg_id][emoji])
+        if role:
+            try:
+                await member.remove_roles(role, reason="Reaction role pašalinta")
+            except Exception:
+                pass
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         BOOST ROLĖ + PASVEIKINIMAS
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.event
+async def on_member_update(before: discord.Member, after: discord.Member):
+    if before.guild.id != GUILD_ID:
+        return
+    before_boosting = before.premium_since
+    after_boosting  = after.premium_since
+
+    if before_boosting is None and after_boosting is not None:
+        if BOOST_ROLE_ID:
+            boost_role = after.guild.get_role(BOOST_ROLE_ID)
+            if boost_role and boost_role not in after.roles:
+                try:
+                    await after.add_roles(boost_role, reason="Serverio boost")
+                except Exception:
+                    pass
+
+        if BOOST_CHANNEL_ID:
+            ch = after.guild.get_channel(BOOST_CHANNEL_ID)
+            if ch:
+                embed = discord.Embed(
+                    title="🚀 Ačiū už boost'ą!",
+                    description=(
+                        f"**{after.mention}** padidino serverį su **Nitro Boost**! 💜\n\n"
+                        "Dėkojame už palaikymą — jūs gausite specialią rolę ir prieigą prie išskirtinių kanalų!"
+                    ),
+                    color=0xf47fff
+                )
+                embed.set_thumbnail(url=after.display_avatar.url)
+                embed.set_footer(text=FOOTER)
+                try:
+                    await ch.send(embed=embed)
+                except Exception:
+                    pass
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         DMROLE + FINDTICKET
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.command(name="dmrole")
+async def cmd_dmrole(ctx, role: discord.Role = None, *, message: str = None):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali naudoti šią komandą.", delete_after=5)
+    if not role or not message:
+        return await ctx.send("❌ Naudojimas: `!dmrole @rolė Žinutė`", delete_after=8)
+
+    members_with_role = [m for m in role.members if not m.bot]
+    if not members_with_role:
+        return await ctx.send(f"⚠️ Rolėje {role.mention} nėra narių.", delete_after=6)
+
+    status_msg = await ctx.send(f"📨 Siunčiama DM **{len(members_with_role)}** nariams...")
+    sent = 0
+    failed = 0
+
+    embed = discord.Embed(
+        title=f"📨 Žinutė iš {ctx.guild.name}",
+        description=message,
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
+    embed.set_footer(text=FOOTER)
+
+    for member in members_with_role:
+        try:
+            await member.send(embed=embed)
+            sent += 1
+            await asyncio.sleep(0.5)
+        except Exception:
+            failed += 1
+
+    result = discord.Embed(
+        title="📨 DM išsiuntimas baigtas",
+        description=(
+            f"**Rolė:** {role.mention}\n"
+            f"✅ **Išsiųsta:** `{sent}`\n"
+            f"❌ **Nepavyko:** `{failed}`\n"
+            f"**Iš viso narių:** `{len(members_with_role)}`"
+        ),
+        color=SUCCESS_COLOR if failed == 0 else WARN_COLOR
+    )
+    result.set_footer(text=FOOTER)
+    await status_msg.edit(content=None, embed=result)
+
+
+@bot.command(name="findticket", aliases=["userhistory"])
+async def cmd_findticket(ctx, member: discord.Member = None):
+    if not is_staff(ctx.author) and member != ctx.author:
+        return await ctx.send("❌ Tik staff gali peržiūrėti kitų istoriją.", delete_after=5)
+    target = member or ctx.author
+
+    history = purchase_history.get(target.id, [])
+    active_ticket_ch = user_tickets.get(target.id)
+
+    embed = discord.Embed(
+        title=f"🔍 Pirkimų istorija — {target.display_name}",
+        color=MAIN_COLOR
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+
+    if active_ticket_ch:
+        data = tickets.get(active_ticket_ch, {})
+        status = data.get("status", "atidarytas")
+        claimed = data.get("claimed_by") or "Niekieno"
+        embed.add_field(
+            name="🎫 Aktyvus ticket'as",
+            value=f"<#{active_ticket_ch}> | Statusas: `{status}` | Apsiėmė: `{claimed}`",
+            inline=False
+        )
+    else:
+        embed.add_field(name="🎫 Aktyvus ticket'as", value="*Nėra aktyvaus ticket'o*", inline=False)
+
+    if history:
+        lines = []
+        for h in reversed(history[-15:]):
+            ts = int(h.get("time", 0))
+            oid = h.get("order_id", "?")
+            prod = h.get("product", "?")
+            price = h.get("price", 0.0)
+            lines.append(f"`#{oid}` • **{prod}** • `{price:.2f} €` • <t:{ts}:R>")
+        embed.add_field(
+            name=f"📦 Pirkimų istorija ({len(history)} viso)",
+            value="\n".join(lines),
+            inline=False
+        )
+    else:
+        embed.add_field(name="📦 Pirkimų istorija", value="*Nėra pirkimų*", inline=False)
+
+    balance = balances.get(target.id, 0.0)
+    warns   = len(warnings_db.get(target.id, []))
+    bl      = "🚫 Taip" if target.id in blacklist else "✅ Ne"
+    embed.add_field(name="💰 Balansas",   value=f"`{balance:.2f} €`", inline=True)
+    embed.add_field(name="⚠️ Įspėjimai", value=f"`{warns}`",          inline=True)
+    embed.add_field(name="🚫 Blacklist",  value=bl,                    inline=True)
+    embed.set_footer(text=f"ID: {target.id} • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+# ==================================================
 # ON READY
 # ==================================================
 @bot.event
 async def on_ready():
+    load_data()
     bot.add_view(TicketPanel())
     bot.add_view(TicketButtons())
     bot.add_view(PaymentView())
@@ -3267,6 +3631,8 @@ async def on_ready():
     bot.loop.create_task(update_stats_channel())
     if not rotate_status.is_running():
         rotate_status.start()
+    if not auto_save.is_running():
+        auto_save.start()
     print(f"[READY] Botas prisijungė: {bot.user}")
     print(f"[READY] Serveriai: {len(bot.guilds)}")
 
