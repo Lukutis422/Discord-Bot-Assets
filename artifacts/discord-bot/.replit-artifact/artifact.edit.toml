@@ -1,0 +1,21 @@
+kind = "api"
+previewPath = "/discord-bot"
+title = "LT MARKET Discord Bot"
+version = "1.0.0"
+id = "discord-bot-lt-market"
+
+[[services]]
+localPort = 8082
+name = "Discord Bot"
+paths = ["/discord-bot", "/"]
+
+[services.development]
+run = "python3 bot.py"
+
+[services.production]
+
+[services.production.run]
+args = ["python3", "bot.py"]
+
+[services.production.run.env]
+PORT = "8082"

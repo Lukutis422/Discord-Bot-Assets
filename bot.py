@@ -4953,4 +4953,33 @@ async def on_ready():
 if not TOKEN:
     raise ValueError("TOKEN aplinkos kintamasis nenurodytas! Pridėkite TOKEN į secrets.")
 
-bot.run(TOKEN)
+
+async def health_server():
+    from aiohttp import web as aio_web
+    port = int(os.environ.get("PORT", 8082))
+
+    async def handle_health(request):
+        guild_count = len(bot.guilds)
+        return aio_web.Response(
+            text=f"LT MARKET bot OK | Guilds: {guild_count}",
+            status=200
+        )
+
+    app = aio_web.Application()
+    app.router.add_get("/", handle_health)
+    app.router.add_get("/health", handle_health)
+    runner = aio_web.AppRunner(app)
+    await runner.setup()
+    site = aio_web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    print(f"[HEALTH] HTTP health server started on port {port}")
+
+
+async def main():
+    async with bot:
+        asyncio.ensure_future(health_server())
+        await bot.start(TOKEN)
+
+
+import asyncio
+asyncio.run(main())

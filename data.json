@@ -1,5 +1,7 @@
 {
-  "balances": {},
+  "balances": {
+    "778620807789412422": 0.09
+  },
   "blacklist": {},
   "warnings_db": {},
   "purchase_history": {},
@@ -16,16 +18,25 @@
       "product": "balansas",
       "order_id": 3872143,
       "claimed_by": null,
-      "status": "pending",
-      "payment_method": null,
+      "status": "waiting_proof",
+      "payment_method": "PayPal",
       "created_at": 1774556611.4784298
     }
   },
-  "bot_config": {},
+  "bot_config": {
+    "staff_role_id": 1485763799792357549,
+    "log_channel_id": 1485764569572970638,
+    "rep_channel_id": 1485764714087710771,
+    "help_channel_id": 1485764398248235089,
+    "welcome_channel_id": 1485764254966616288,
+    "paypal_email": "ppay12814@gmail.com",
+    "bank_iban": "LT327300010182605375",
+    "prefix": "!"
+  },
   "xp_data": {
     "778620807789412422": {
-      "xp": 5,
-      "level": 0
+      "xp": 56,
+      "level": 1
     }
   },
   "daily_claims": {}
