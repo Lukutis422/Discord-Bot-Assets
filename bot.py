@@ -346,20 +346,59 @@ async def log_action(guild: discord.Guild, title: str | None, desc: str | None, 
     await ch.send(embed=embed)
 
 
-def build_panel_embed():
+def build_panel_embed(guild: discord.Guild | None = None):
+    avg_rating = sum(r["stars"] for r in ratings) / len(ratings) if ratings else 0
+    stars_bar  = ("⭐" * round(avg_rating) + "☆" * (5 - round(avg_rating))) if ratings else "☆☆☆☆☆"
+    total_items = sum(len(v) for v in products.values())
+
+    desc_lines = [
+        "╔══════════════════════════════╗",
+        "║   **Sveiki atvykę į LT MARKET!**   ║",
+        "╚══════════════════════════════╝",
+        "",
+        "Pasirinkite kategoriją iš meniu žemiau:",
+        "",
+        "🛒 **Užsisakyti** — nauja prekė",
+        "🔄 **Keitykla** — produkto keitimas",
+        "📦 **Pasikeisti** — keitimosi paslauga",
+        "💰 **Papildyti balansą** — įdėkite lėšų",
+        "",
+        "⚡ Greitas atsakymas • 🔒 100% saugūs sandoriai • 🇱🇹 LT serveris",
+    ]
     embed = discord.Embed(
-        title="🛒  LT MARKET",
-        description=(
-            "**Sveiki atvykę į LT MARKET!**\n\n"
-            "Pasirinkite paslaugą žemiau, kad atidaryti ticket'ą.\n\n"
-            "🛒 **Užsisakyti** — nauja prekė\n"
-            "🔄 **Keitykla** — produkto keitimas\n"
-            "📦 **Pasikeisti** — keitimosi paslauga\n\n"
-            "⚡ Atsakome greitai • 🔒 Saugūs sandoriai"
-        ),
-        color=MAIN_COLOR
+        title="🏪 LT MARKET — Pirkimų Centras",
+        description="\n".join(desc_lines),
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
-    embed.set_footer(text=FOOTER)
+    if guild and guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+
+    embed.add_field(
+        name="📦 Sandėlis",
+        value="\n".join(
+            f"`{k.capitalize()}:` **{len(v)}** vnt." + (" ⚠️" if len(v) < LOW_STOCK_THRESHOLD else "")
+            for k, v in products.items()
+        ) + f"\n\n**Iš viso:** `{total_items}` vnt.",
+        inline=True
+    )
+    embed.add_field(
+        name="📊 Statistika",
+        value=(
+            f"🎫 Ticket'ai: **{bot_stats['tickets_created']}**\n"
+            f"📦 Pristatyta: **{bot_stats['delivered']}**\n"
+            f"👥 Nariai: **{guild.member_count if guild else '—'}**\n"
+            f"⭐ Įvertinimas: {stars_bar}\n"
+            f"`{avg_rating:.1f}/5` iš `{len(ratings)}` atsil."
+        ),
+        inline=True
+    )
+    embed.add_field(
+        name="💳 Priimami mokėjimai",
+        value="💙 PayPal  •  🏦 Bankas\n🪙 LTC  •  🟣 Solana",
+        inline=False
+    )
+    embed.set_footer(text=f"LT MARKET | Saugūs sandoriai • Atnaujinta")
     return embed
 
 
@@ -487,19 +526,27 @@ class RatingView(discord.ui.View):
             rep_ch = guild.get_channel(REP_CHANNEL_ID)
             if rep_ch:
                 user = guild.get_member(self.user_id)
-                stars_display = "⭐" * stars + "☆" * (5 - stars)
                 avg = sum(r["stars"] for r in ratings) / len(ratings) if ratings else 0
+                bar_5 = "⭐" * stars + "☆" * (5 - stars)
+                avg_bar_filled = int(round(avg))
                 embed = discord.Embed(
                     title="⭐ Naujas įvertinimas!",
                     description=(
                         f"**Vartotojas:** {user.mention if user else f'<@{self.user_id}>'}\n"
                         f"**Užsakymo nr:** `#{self.order_id}`\n"
-                        f"**Įvertinimas:** {stars_display} `{stars}/5`\n"
-                        f"**Komentaras:** {STAR_LABELS[stars]}\n\n"
-                        f"📊 **Vidutinis įvertinimas:** `{avg:.1f}/5` iš `{len(ratings)}` atsiliepimų"
+                        f"**Įvertinimas:** {bar_5} `{stars}/5`\n"
+                        f"**Komentaras:** {STAR_LABELS[stars]}"
                     ),
-                    color=STAR_COLORS[stars]
+                    color=STAR_COLORS[stars],
+                    timestamp=discord.utils.utcnow()
                 )
+                embed.add_field(
+                    name="📊 Bendras įvertinimas",
+                    value=f"{'⭐' * avg_bar_filled + '☆' * (5 - avg_bar_filled)} `{avg:.1f}/5` iš `{len(ratings)}` atsiliepimų",
+                    inline=False
+                )
+                if user:
+                    embed.set_thumbnail(url=user.display_avatar.url)
                 embed.set_footer(text=FOOTER)
                 await rep_ch.send(embed=embed)
         self.stop()
@@ -753,17 +800,20 @@ class ConfirmPaymentView(discord.ui.View):
         await interaction.message.edit(view=self)
 
         done_embed = discord.Embed(
-            title="🎉 Pristatyta sėkmingai!",
+            title="🎉 Užsakymas pristatytas!",
             description=(
-                f"✅ **Mokėjimas patvirtintas**\n"
-                f"📦 **Produktas išsiųstas į DM**"
-                + (" ⚠️ *(DM nepristatyta)*" if not dm_ok else "") + "\n"
-                f"🧾 **Užsakymo nr:** `#{data['order_id']}`\n\n"
-                "*Kanalas užsidarys po 10 sekundžių.*"
+                f"Jūsų užsakymas sėkmingai įvykdytas!\n\n"
+                f"Produktas išsiųstas **privačiai DM žinute**."
+                + ("\n\n⚠️ *DM nepavyko — patikrinkite privatumo nustatymus.*" if not dm_ok else "")
             ),
-            color=SUCCESS_COLOR
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
         )
-        done_embed.set_footer(text=FOOTER)
+        done_embed.add_field(name="✅ Mokėjimas",    value="Patvirtintas",                inline=True)
+        done_embed.add_field(name="📦 Produktas",    value="Išsiųstas į DM" if dm_ok else "⚠️ DM klaida", inline=True)
+        done_embed.add_field(name="🧾 Užsakymo nr.", value=f"`#{data['order_id']}`",     inline=True)
+        done_embed.add_field(name="⭐ Įvertinimas",  value="Netrukus gausite DM su prašymu įvertinti", inline=False)
+        done_embed.set_footer(text=f"Kanalas bus uždarytas po 10 sek. • {FOOTER}")
         await interaction.channel.send(embed=done_embed)
 
         await log_action(interaction.guild, "📦 Produktas pristatytas",
@@ -966,45 +1016,66 @@ class TicketSelect(discord.ui.Select):
 
         is_balance_topup = (category_key == "balansas")
 
+        try:
+            topic_status = "💰 Balanso papildymas" if is_balance_topup else f"🛒 {category_label}"
+            await channel.edit(topic=f"🎫 #{order_id} | {topic_status} | ⏳ Laukiama staff | 👤 {interaction.user.display_name}")
+        except Exception:
+            pass
+
         if is_balance_topup:
             embed = discord.Embed(
                 title="💰 BALANSO PAPILDYMAS",
                 description=(
-                    f"👋 Sveikas, {interaction.user.mention}!\n\n"
-                    f"✅ **Ticket sukurtas**\n"
-                    f"🎯 **Tikslas:** Balanso papildymas\n\n"
-                    f"**Kaip veikia:**\n"
-                    f"1️⃣ Sumokėkite norimą sumą (žemiau)\n"
-                    f"2️⃣ Staff patvirtins gavimą\n"
-                    f"3️⃣ Balansas bus pridėtas automatiškai\n\n"
-                    f"💡 **Min. papildymas:** `1.00 €`\n"
-                    f"🧾 **Ticket nr:** `#{order_id}`"
+                    f"Sveiki, {interaction.user.mention}! Jūsų ticket'as sėkmingai atidarytas.\n\n"
+                    "**Kaip veikia:**\n"
+                    "1️⃣ Pasirinkite apmokėjimo būdą žemiau\n"
+                    "2️⃣ Sumokėkite norimą sumą\n"
+                    "3️⃣ Atsiųskite mokėjimo įrodymą (ekrano kopiją)\n"
+                    "4️⃣ Staff patvirtins ir pridės balansą"
                 ),
-                color=discord.Color.gold()
+                color=discord.Color.gold(),
+                timestamp=discord.utils.utcnow()
             )
+            embed.add_field(name="🎯 Tikslas",          value="Balanso papildymas",              inline=True)
+            embed.add_field(name="💡 Min. papildymas",  value="`1.00 €`",                         inline=True)
+            embed.add_field(name="🧾 Ticket nr.",       value=f"`#{order_id}`",                  inline=True)
         else:
+            stock_count = len(products.get(category_key, []))
+            stock_str = f"`{stock_count}` vnt." if stock_count > 0 else "**⚠️ Tikslinama**"
             embed = discord.Embed(
                 title="🛒 NAUJAS UŽSAKYMAS",
                 description=(
-                    f"👋 Sveikas, {interaction.user.mention}!\n\n"
-                    f"✅ **Užsakymas sukurtas**\n"
-                    f"📁 **Kategorija:** {category_label}\n"
-                    f"⏳ **Būsena:** Laukiama staff\n\n"
-                    f"⚠️ **Netaginkite staff** — jie ateis kai galės\n\n"
-                    f"🧾 **Užsakymo nr:** `#{order_id}`"
+                    f"Sveiki, {interaction.user.mention}! Jūsų užsakymas priimtas.\n\n"
+                    "**Tolimesni žingsniai:**\n"
+                    "1️⃣ Pasirinkite apmokėjimo būdą žemiau\n"
+                    "2️⃣ Atlikite mokėjimą\n"
+                    "3️⃣ Atsiųskite mokėjimo įrodymą\n"
+                    "4️⃣ Staff patvirtins ir pristatys produktą\n\n"
+                    "⚠️ **Netaginkite staff** — jie ateis kai galės."
                 ),
-                color=MAIN_COLOR
+                color=MAIN_COLOR,
+                timestamp=discord.utils.utcnow()
             )
+            embed.add_field(name="📁 Kategorija",      value=category_label,    inline=True)
+            embed.add_field(name="📦 Sandėlyje",       value=stock_str,          inline=True)
+            embed.add_field(name="🧾 Užsakymo nr.",    value=f"`#{order_id}`",  inline=True)
+            embed.add_field(name="⏳ Būsena",          value="Laukiama staff",   inline=True)
+            embed.add_field(name="💰 Kaina",           value=f"`{BUY_PRICE:.2f} €`", inline=True)
+            embed.add_field(name="⏱️ Vid. atsakymas", value="< 30 min.",        inline=True)
         embed.set_thumbnail(url=interaction.user.display_avatar.url)
-        embed.set_footer(text=f"Sukurta: {datetime.datetime.now().strftime('%H:%M:%S')} • {FOOTER}")
+        embed.set_footer(text=f"LT MARKET | {FOOTER}")
 
         await channel.send(content=staff.mention, embed=embed, view=TicketButtons())
 
         pay_embed = discord.Embed(
             title="💳 PASIRINKITE APMOKĖJIMO BŪDĄ",
             description=(
-                "Pasirinkite vieną iš žemiau esančių apmokėjimo būdų.\n\n"
-                "📸 Po apmokėjimo **atsiųskite įrodymą čia** — "
+                "Pasirinkite vieną iš žemiau esančių mokėjimo metodų:\n\n"
+                "💙 **PayPal** — greitas ir paprastas\n"
+                "🏦 **Bankas** — IBAN pavedimas\n"
+                "🪙 **LTC** — Litecoin kriptovaliuta\n"
+                "🟣 **Solana** — SOL kriptovaliuta\n\n"
+                "📸 Po apmokėjimo **atsiųskite įrodymą čia** —\n"
                 "botas automatiškai informuos staff."
             ),
             color=MAIN_COLOR
@@ -1088,14 +1159,20 @@ async def on_message(message: discord.Message):
             rep_cooldowns[message.author.id] = now
             total_reps += 1
             save_data()
+            bar_filled = min(10, total_reps % 10 or 10)
+            bar = "🟨" * bar_filled + "⬛" * (10 - bar_filled)
             embed = discord.Embed(
                 title="⭐ Naujas atsiliepimas!",
                 description=(
-                    f"**{message.author.mention}** paliko teigiamą atsiliepimą!\n\n"
-                    f"⭐ **LT MARKET** turi **{total_reps}** teigiamų atsiliepimų!"
+                    f"{message.author.mention} paliko teigiamą atsiliepimą!\n\n"
+                    f"**Iš viso atsiliepimų:** `{total_reps}`\n"
+                    f"{bar}\n\n"
+                    f"*Ačiū, kad palaikote LT MARKET! 🙏*"
                 ),
-                color=WARN_COLOR
+                color=discord.Color.gold(),
+                timestamp=discord.utils.utcnow()
             )
+            embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
             embed.set_footer(text=FOOTER)
             await message.channel.send(embed=embed)
 
@@ -1145,7 +1222,7 @@ async def on_message(message: discord.Message):
 # ==================================================
 @bot.command()
 async def panel(ctx):
-    await ctx.send(embed=build_panel_embed(), view=TicketPanel())
+    await ctx.send(embed=build_panel_embed(ctx.guild), view=TicketPanel())
     try:
         await ctx.message.delete()
     except Exception:
@@ -1379,7 +1456,7 @@ async def ask(ctx, *, question: str):
 # ==================================================
 # GIVEAWAY SISTEMA
 # ==================================================
-def build_giveaway_embed(prize: str, end_time: float, participants: set, ended: bool = False, winner: discord.Member | None = None):
+def build_giveaway_embed(prize: str, end_time: float, participants: set, ended: bool = False, winner: discord.Member | None = None, total_duration: float = 0):
     remaining = max(0, int(end_time - time.time()))
     hours, rem = divmod(remaining, 3600)
     minutes, seconds = divmod(rem, 60)
@@ -1388,13 +1465,16 @@ def build_giveaway_embed(prize: str, end_time: float, participants: set, ended: 
         title = "🎊 GIVEAWAY BAIGTAS!"
         if winner:
             desc = (
-                f"🏆 **Laimėtojas:** {winner.mention}\n\n"
-                f"🎁 **Prizas:** {prize}\n"
-                f"👥 **Dalyvavo:** `{len(participants)}` žmonių"
+                f"**Prizas:** {prize}\n\n"
+                f"🏆 **Laimėtojas:** {winner.mention}\n"
+                f"👥 **Dalyvavo:** `{len(participants)}` žmonių\n\n"
+                f"Sveikiname laimėtoją! 🎉"
             )
         else:
-            desc = f"😔 **Niekas nedalyvavo.** Prizas: {prize}"
+            desc = f"😔 **Niekas nedalyvavo.**\n🎁 Prizas: **{prize}**"
         color = discord.Color.gold()
+        embed = discord.Embed(title=title, description=desc, color=color, timestamp=discord.utils.utcnow())
+        embed.set_footer(text=f"Giveaway baigtas • {FOOTER}")
     else:
         if hours > 0:
             time_str = f"{hours}h {minutes}m {seconds}s"
@@ -1402,17 +1482,27 @@ def build_giveaway_embed(prize: str, end_time: float, participants: set, ended: 
             time_str = f"{minutes}m {seconds}s"
         else:
             time_str = f"{seconds}s"
+
+        if total_duration > 0:
+            elapsed = total_duration - remaining
+            pct = min(100, int(elapsed / total_duration * 100))
+            bar_done = pct // 10
+            progress_bar = "🟩" * bar_done + "⬜" * (10 - bar_done)
+            time_bar = f"\n{progress_bar} `{pct}%`"
+        else:
+            time_bar = ""
+
         title = "🎉 GIVEAWAY!"
         desc = (
-            f"🎁 **Prizas:** {prize}\n"
-            f"⏳ **Liko laiko:** `{time_str}`\n"
+            f"🎁 **Prizas:** {prize}\n\n"
+            f"⏰ **Baigiasi:** <t:{int(end_time)}:R>\n"
+            f"⏳ **Liko:** `{time_str}`{time_bar}\n\n"
             f"👥 **Dalyviai:** `{len(participants)}`\n\n"
-            "Spausk mygtuką žemiau, kad dalyvauti!"
+            "🖱️ Spausk mygtuką žemiau, kad dalyvauti!"
         )
         color = discord.Color.gold()
-
-    embed = discord.Embed(title=title, description=desc, color=color)
-    embed.set_footer(text=FOOTER)
+        embed = discord.Embed(title=title, description=desc, color=color)
+        embed.set_footer(text=f"🎉 Giveaway aktyvus • {FOOTER}")
     return embed
 
 
@@ -1447,6 +1537,7 @@ async def run_giveaway(channel: discord.TextChannel, message_id: int):
     if not data:
         return
 
+    total_dur = data.get("total_duration", 0)
     while time.time() < data["end_time"] and not data.get("force_end"):
         await asyncio.sleep(5)
         if not giveaways.get(message_id):
@@ -1454,7 +1545,7 @@ async def run_giveaway(channel: discord.TextChannel, message_id: int):
         try:
             msg = await channel.fetch_message(message_id)
             await msg.edit(embed=build_giveaway_embed(
-                data["prize"], data["end_time"], data["participants"]
+                data["prize"], data["end_time"], data["participants"], total_duration=total_dur
             ))
         except Exception:
             return
@@ -1494,16 +1585,17 @@ async def start_giveaway(ctx, trukmė: int, *, prizas: str):
     placeholder_id = 0
     view_placeholder = GiveawayView(placeholder_id)
 
-    embed = build_giveaway_embed(prizas, end_time, set())
+    embed = build_giveaway_embed(prizas, end_time, set(), total_duration=trukmė)
     msg = await ctx.send(embed=embed, view=view_placeholder)
 
     giveaways[msg.id] = {
-        "channel_id":  ctx.channel.id,
-        "prize":       prizas,
-        "end_time":    end_time,
-        "participants": set(),
-        "ended":       False,
-        "force_end":   False,
+        "channel_id":    ctx.channel.id,
+        "prize":         prizas,
+        "end_time":      end_time,
+        "total_duration": trukmė,
+        "participants":  set(),
+        "ended":         False,
+        "force_end":     False,
     }
 
     real_view = GiveawayView(msg.id)
@@ -1553,7 +1645,7 @@ async def reroll_giveaway(ctx, message_id: int = None):
 @bot.tree.command(name="panel", description="Atidaryti LT MARKET ticket panelį")
 @app_commands.checks.has_permissions(manage_channels=True)
 async def slash_panel(interaction: discord.Interaction):
-    await interaction.response.send_message(embed=build_panel_embed(), view=TicketPanel())
+    await interaction.response.send_message(embed=build_panel_embed(interaction.guild), view=TicketPanel())
 
 
 @slash_panel.error
@@ -2348,6 +2440,64 @@ async def slash_balansas(interaction: discord.Interaction):
 
 
 # ==================================================
+# /PROFILE SLASH KOMANDA
+# ==================================================
+@bot.tree.command(name="profile", description="Peržiūrėti savo LT MARKET profilį")
+async def slash_profile(interaction: discord.Interaction):
+    user = interaction.user
+    bal = balances.get(user.id, 0.0)
+    hist = purchase_history.get(user.id, [])
+    warns = len(warnings_db.get(user.id, []))
+    bl = blacklist.get(user.id)
+    user_ratings = [r for r in ratings if r["user_id"] == user.id]
+    avg = sum(r["stars"] for r in user_ratings) / len(user_ratings) if user_ratings else None
+    stars_bar = ("⭐" * round(avg) + "☆" * (5 - round(avg))) if avg else "☆☆☆☆☆"
+    total_spent = sum(h.get("price", 0) for h in hist)
+    active_ch = user_tickets.get(user.id)
+    vip_role = interaction.guild.get_role(VIP_ROLE_ID) if VIP_ROLE_ID else None
+    is_vip = vip_role in user.roles if vip_role else False
+    purchases_to_vip = max(0, VIP_PURCHASE_THRESHOLD - len(hist))
+    vip_bar_filled = min(len(hist), VIP_PURCHASE_THRESHOLD)
+    vip_bar = "🟦" * vip_bar_filled + "⬛" * (VIP_PURCHASE_THRESHOLD - vip_bar_filled) if not is_vip else "🌟" * VIP_PURCHASE_THRESHOLD
+
+    embed = discord.Embed(
+        title=f"👤 {user.display_name} — LT MARKET Profilis",
+        color=discord.Color.gold() if is_vip else (DANGER_COLOR if bl else MAIN_COLOR),
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_thumbnail(url=user.display_avatar.url)
+
+    embed.add_field(name="💰 Balansas",         value=f"`{bal:.2f} €`",          inline=True)
+    embed.add_field(name="📦 Pirkimai",          value=f"`{len(hist)}`",           inline=True)
+    embed.add_field(name="💸 Išleista",          value=f"`{total_spent:.2f} €`",  inline=True)
+    embed.add_field(name="⭐ Vertinimai",
+                    value=f"{stars_bar} `{avg:.1f}/5`" if avg else "Dar neįvertinta",
+                    inline=True)
+    embed.add_field(name="⚠️ Įspėjimai",        value=f"`{warns}`",               inline=True)
+    embed.add_field(name="🎫 Aktyvus ticket",
+                    value=f"<#{active_ch}>" if active_ch else "Nėra",
+                    inline=True)
+    embed.add_field(name="🚫 Blacklist",
+                    value=f"**Taip** — {bl['reason']}" if bl else "Ne ✅",
+                    inline=True)
+    embed.add_field(name="🌟 VIP Statusas",
+                    value="✅ **VIP**" if is_vip else f"Ne (liko `{purchases_to_vip}` pirkimų)",
+                    inline=True)
+    embed.add_field(name="📅 Prisijungė",
+                    value=f"<t:{int(user.joined_at.timestamp())}:R>" if user.joined_at else "—",
+                    inline=True)
+
+    if not is_vip and len(hist) < VIP_PURCHASE_THRESHOLD:
+        embed.add_field(
+            name=f"🏅 Kelias į VIP ({len(hist)}/{VIP_PURCHASE_THRESHOLD})",
+            value=f"{vip_bar}\n`{len(hist)}/{VIP_PURCHASE_THRESHOLD}` pirkimų",
+            inline=False
+        )
+    embed.set_footer(text=f"ID: {user.id} • {FOOTER}")
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+# ==================================================
 # STAFF PRODUKTYVUMAS
 # ==================================================
 @bot.command(name="mystats")
@@ -2711,16 +2861,25 @@ async def cmd_warn(ctx, member: discord.Member = None, *, reason: str = "Nenurod
     })
     save_data()
     count = len(warnings_db[member.id])
+    warn_filled = min(count, 3)
+    warn_bar = "🟥" * warn_filled + "⬛" * (3 - warn_filled)
+    auto_mute_note = "\n\n🔇 **Automatinis mute** bus pritaikytas!" if count >= 3 else f"\n*(dar `{3 - count}` įspėjimas iki auto-mute)*"
     embed = discord.Embed(
         title="⚠️ Įspėjimas",
         description=(
             f"**Narys:** {member.mention}\n"
             f"**Priežastis:** {reason}\n"
-            f"**Įspėjo:** {ctx.author.mention}\n"
-            f"**Iš viso įspėjimų:** `{count}`"
+            f"**Įspėjo:** {ctx.author.mention}"
         ),
-        color=WARN_COLOR
+        color=WARN_COLOR,
+        timestamp=discord.utils.utcnow()
     )
+    embed.add_field(
+        name=f"📊 Įspėjimai ({count}/3 iki auto-mute)",
+        value=f"{warn_bar} `{count}/3`{auto_mute_note}",
+        inline=False
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
     embed.set_footer(text=FOOTER)
     await ctx.send(embed=embed)
     await log_action(ctx.guild, "⚠️ Įspėjimas",
@@ -2991,40 +3150,109 @@ async def cmd_choose(ctx, *, options: str = None):
     await ctx.send(embed=embed)
 
 
+@bot.command(name="ping")
+async def cmd_ping(ctx):
+    latency = round(bot.latency * 1000)
+    if latency < 100:
+        color = SUCCESS_COLOR
+        quality = "🟢 Puikus"
+    elif latency < 200:
+        color = WARN_COLOR
+        quality = "🟡 Geras"
+    else:
+        color = DANGER_COLOR
+        quality = "🔴 Lėtas"
+    embed = discord.Embed(
+        title="🏓 Pong!",
+        description=(
+            f"**Bot latency:** `{latency}ms`\n"
+            f"**Kokybė:** {quality}"
+        ),
+        color=color,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="lb", aliases=["topbuyers", "pirkejai"])
+async def cmd_lb(ctx):
+    if not purchase_history:
+        return await ctx.send("📭 Dar nėra pirkimų duomenų.", delete_after=6)
+    sorted_buyers = sorted(
+        purchase_history.items(),
+        key=lambda x: len(x[1]),
+        reverse=True
+    )[:10]
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for i, (uid, hist) in enumerate(sorted_buyers):
+        member = ctx.guild.get_member(uid)
+        name = member.display_name if member else f"ID:{uid}"
+        medal = medals[i] if i < 3 else f"`{i+1}.`"
+        total_spent = sum(h.get("price", 0) for h in hist)
+        lines.append(f"{medal} **{name}** — `{len(hist)}` pirkimų • `{total_spent:.2f} €`")
+    embed = discord.Embed(
+        title="🏆 LT MARKET — Top Pirkėjai",
+        description="\n".join(lines),
+        color=discord.Color.gold(),
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=f"Iš viso pirkimų: {bot_stats['total_sales']} • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
 @bot.command(name="komandos", aliases=["commands"])
 async def cmd_help(ctx):
-    embed = discord.Embed(title="📖 LT MARKET — Komandų sąrašas", color=MAIN_COLOR)
+    embed = discord.Embed(
+        title="📖 LT MARKET — Komandų sąrašas",
+        description="Žemiau rasite visas galimas komandas.",
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
     embed.add_field(name="🛒 Marketplace", value=(
         "`!panel` · `/panel` — ticket panelis\n"
         "`/buy` — pirkti iš balanso\n"
-        "`/balansas` — jūsų balansas\n"
+        "`/balansas` · `!bal` — balansas\n"
         "`/kaina` — kainų lentelė\n"
+        "`/profile` — jūsų profilis\n"
         "`/taisykles` · `/faq` — info"
-    ), inline=False)
+    ), inline=True)
     embed.add_field(name="⭐ Bendruomenė", value=(
-        "`!rep @narys` — palikti rep\n"
+        "`!rep` / `+rep` — atsiliepimas\n"
+        "`!lb` — top pirkėjai\n"
         "`!poll Kl. | A | B` — balsavimas\n"
         "`!giveaway SEC PRIZAS` — giveaway\n"
+        "`!suggest` — pateikti siūlymą\n"
         "`!coin` · `!dice` · `!8ball` · `!choose`"
-    ), inline=False)
-    embed.add_field(name="🛡️ Moderavimas (staff)", value=(
-        "`!kick` · `!ban` · `!unban` — narių valdymas\n"
-        "`!mute` · `!unmute` — nutildinimas\n"
-        "`!warn` · `!warnings` · `!clearwarnings`\n"
-        "`!purge N` · `!slowmode N` · `!lock` · `!unlock`"
-    ), inline=False)
+    ), inline=True)
     embed.add_field(name="📊 Informacija", value=(
-        "`!serverinfo` · `!memberinfo` · `!avatar` · `!roleinfo`\n"
-        "`!stats` · `!mystats` · `!staffstats`\n"
-        "`!userinfo` · `!history` · `!bans`"
-    ), inline=False)
+        "`!ping` — bot atsakymo laikas\n"
+        "`!stats` · `!serverinfo` · `!memberinfo`\n"
+        "`!avatar` · `!roleinfo` · `!history`\n"
+        "`!userinfo` · `!findticket`"
+    ), inline=True)
+    embed.add_field(name="🛡️ Moderavimas (staff)", value=(
+        "`!kick` · `!ban` · `!unban`\n"
+        "`!mute [laikas] [priežastis]` · `!unmute`\n"
+        "`!warn` · `!warnings` · `!clearwarnings`\n"
+        "`!purge N` · `!slowmode N` · `!lock` · `!unlock`\n"
+        "`!announce #kanalas Žinutė`"
+    ), inline=True)
     embed.add_field(name="📦 Sandėlis (staff)", value=(
-        "`!addstock` · `!viewstock` · `!removestock` · `!clearstock`\n"
-        "`!addbalance` · `!removebalance`\n"
+        "`!addstock` · `!viewstock` · `!removestock`\n"
+        "`!addbal` · `!removebal` · `!clearstock`\n"
         "`!createpromo` · `!deletepromo` · `!promos`\n"
-        "`!sale` · `!endsale` · `!blacklist` · `!unblacklist`"
-    ), inline=False)
-    embed.set_footer(text=FOOTER)
+        "`!sale` · `!endsale`"
+    ), inline=True)
+    embed.add_field(name="🔒 Administravimas (staff)", value=(
+        "`!blacklist` · `!unblacklist` · `!bans`\n"
+        "`!mystats` · `!staffstats`\n"
+        "`!dmrole @rolė Žinutė`\n"
+        "`!reactionrole` · `!removereactionrole`\n"
+        "`!approve` · `!deny` (siūlymai)"
+    ), inline=True)
+    embed.set_footer(text=f"LT MARKET | Prefix: ! • {FOOTER}")
     await ctx.send(embed=embed)
 
 

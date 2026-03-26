@@ -4,10 +4,17 @@
   "warnings_db": {},
   "purchase_history": {},
   "promo_codes": {},
-  "ratings": [],
+  "ratings": [
+    {
+      "user_id": 778620807789412422,
+      "stars": 5,
+      "order_id": 9784607
+    }
+  ],
   "rep_cooldowns": {},
   "total_reps": 0,
   "reaction_roles": {},
   "starboard_posted": [],
-  "msg_count": {}
+  "msg_count": {},
+  "tickets": {}
 }
