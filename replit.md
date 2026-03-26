@@ -1,6 +1,30 @@
 # Workspace
 
-## Overview
+## Discord Bot: LT MARKET
+
+A full-featured Lithuanian Discord marketplace bot (`bot.py`). Run via the "Discord Bot" workflow.
+
+### Key features
+- Full ticket system with categories, payment selection, transcript logging
+- Reputation (`+rep`) and star rating system
+- XP / Leveling system (XP earned per message, level-up DMs, configurable level roles)
+- Economy mini-games: `!daily`, `!work`, `!coinflip`, `!slots`, `!rob`
+- Config system: `!setup` wizard, `!set`, `!config` — no code editing needed
+- Dynamic prefix, badwords/auto-responses managed via Discord commands
+- Giveaways, moderation (kick/ban/mute/warn/purge), anti-spam, anti-raid
+- VIP roles, reaction roles, starboard, suggestions, stats channel
+- Promo codes, sales, inventory management
+- `/profile`, `!lb`, `!ping`, `!rank`, `!toplevel` commands
+
+### Data
+All persistent data stored in `data.json`. Key fields: `bot_config`, `xp_data`, `daily_claims`, `balances`, `tickets`, `purchase_history`, `ratings`, `blacklist`, `warnings_db`.
+
+### Config system
+`bot_config` dict in `data.json` overrides hardcoded constants via `apply_config()` called on load. Use `!setup` for first-time setup wizard.
+
+---
+
+## Monorepo (TypeScript API)
 
 pnpm workspace monorepo using TypeScript. Each package manages its own dependencies.
 

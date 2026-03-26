@@ -16,5 +16,18 @@
   "reaction_roles": {},
   "starboard_posted": [],
   "msg_count": {},
-  "tickets": {}
+  "tickets": {
+    "1486801228758253770": {
+      "user_id": 778620807789412422,
+      "product": "užsisakyti",
+      "order_id": 6150321,
+      "claimed_by": "69_dlight",
+      "status": "pending",
+      "payment_method": "PayPal",
+      "created_at": 1774551436.5595875
+    }
+  },
+  "bot_config": {},
+  "xp_data": {},
+  "daily_claims": {}
 }

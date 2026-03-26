@@ -119,6 +119,13 @@ suggestion_seq   = [0]  # mutable counter for suggestion IDs
 reaction_roles   = {}   # message_id -> {emoji: role_id}
 starboard_posted = set() # message_ids already on starboard
 
+bot_config     = {}   # Dinaminė konfigūracija (išsaugoma data.json)
+xp_data        = {}   # user_id -> {"xp": int, "level": int}
+xp_cooldowns   = {}   # user_id -> timestamp (XP per žinutę cooldown)
+daily_claims   = {}   # user_id -> {"last_claim": float, "streak": int}
+work_cooldowns = {}   # user_id -> timestamp
+rob_cooldowns  = {}   # user_id -> timestamp
+
 DATA_FILE = "data.json"
 
 AUTO_RESPONSES = {
@@ -266,7 +273,12 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+
+async def get_prefix(bot_obj, message):
+    return bot_config.get("prefix", "!")
+
+
+bot = commands.Bot(command_prefix=get_prefix, intents=intents)
 
 
 # ==================================================
@@ -295,6 +307,9 @@ def save_data():
             "starboard_posted": list(starboard_posted),
             "msg_count":        {str(k): v for k, v in msg_count.items()},
             "tickets":          {str(k): v for k, v in tickets.items()},
+            "bot_config":       bot_config,
+            "xp_data":          {str(k): v for k, v in xp_data.items()},
+            "daily_claims":     {str(k): v for k, v in daily_claims.items()},
         }
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2, default=str)
@@ -305,6 +320,7 @@ def save_data():
 def load_data():
     global balances, blacklist, warnings_db, purchase_history, promo_codes
     global ratings, rep_cooldowns, total_reps, reaction_roles, starboard_posted, msg_count, tickets
+    global bot_config, xp_data, daily_claims
     if not os.path.exists(DATA_FILE):
         print("[LOAD_DATA] data.json nerastas — pradedame nuo tuščio.")
         return
@@ -323,9 +339,101 @@ def load_data():
         starboard_posted = set(data.get("starboard_posted", []))
         msg_count        = {int(k): v for k, v in data.get("msg_count", {}).items()}
         tickets          = {int(k): v for k, v in data.get("tickets", {}).items()}
+        bot_config       = data.get("bot_config", {})
+        xp_data          = {int(k): v for k, v in data.get("xp_data", {}).items()}
+        daily_claims     = {int(k): v for k, v in data.get("daily_claims", {}).items()}
+        apply_config()
         print(f"[LOAD_DATA] Duomenys įkelti iš {DATA_FILE}")
     except Exception as e:
         print(f"[LOAD_DATA] Klaida: {e}")
+
+
+def apply_config():
+    global STAFF_ROLE_ID, LOG_CHANNEL_ID, REP_CHANNEL_ID, HELP_CHANNEL_ID
+    global VIP_ROLE_ID, MEMBER_ROLE_ID, STATS_CHANNEL_ID, WELCOME_CHANNEL_ID
+    global SUGGESTION_CHANNEL_ID, STARBOARD_CHANNEL_ID, BOOST_ROLE_ID, BOOST_CHANNEL_ID
+    global PAYPAL_EMAIL, BANK_IBAN, BANK_RECIPIENT, LTC_ADDRESS, SOL_ADDRESS
+    global BUY_PRICE, TICKET_DAILY_LIMIT, VIP_PURCHASE_THRESHOLD, STARBOARD_THRESHOLD
+    global BAD_WORDS, AUTO_RESPONSES
+    c = bot_config
+    if c.get("staff_role_id"):           STAFF_ROLE_ID           = int(c["staff_role_id"])
+    if c.get("log_channel_id"):          LOG_CHANNEL_ID          = int(c["log_channel_id"])
+    if c.get("rep_channel_id"):          REP_CHANNEL_ID          = int(c["rep_channel_id"])
+    if c.get("help_channel_id"):         HELP_CHANNEL_ID         = int(c["help_channel_id"])
+    if c.get("vip_role_id"):             VIP_ROLE_ID             = int(c["vip_role_id"])
+    if c.get("member_role_id"):          MEMBER_ROLE_ID          = int(c["member_role_id"])
+    if c.get("stats_channel_id"):        STATS_CHANNEL_ID        = int(c["stats_channel_id"])
+    if c.get("welcome_channel_id"):      WELCOME_CHANNEL_ID      = int(c["welcome_channel_id"])
+    if c.get("suggestion_channel_id"):   SUGGESTION_CHANNEL_ID   = int(c["suggestion_channel_id"])
+    if c.get("starboard_channel_id"):    STARBOARD_CHANNEL_ID    = int(c["starboard_channel_id"])
+    if c.get("boost_role_id"):           BOOST_ROLE_ID           = int(c["boost_role_id"])
+    if c.get("boost_channel_id"):        BOOST_CHANNEL_ID        = int(c["boost_channel_id"])
+    if c.get("paypal_email"):            PAYPAL_EMAIL            = c["paypal_email"]
+    if c.get("bank_iban"):               BANK_IBAN               = c["bank_iban"]
+    if c.get("bank_recipient"):          BANK_RECIPIENT          = c["bank_recipient"]
+    if c.get("ltc_address"):             LTC_ADDRESS             = c["ltc_address"]
+    if c.get("sol_address"):             SOL_ADDRESS             = c["sol_address"]
+    if c.get("buy_price") is not None:   BUY_PRICE               = float(c["buy_price"])
+    if c.get("ticket_daily_limit"):      TICKET_DAILY_LIMIT      = int(c["ticket_daily_limit"])
+    if c.get("vip_purchase_threshold"):  VIP_PURCHASE_THRESHOLD  = int(c["vip_purchase_threshold"])
+    if c.get("starboard_threshold"):     STARBOARD_THRESHOLD     = int(c["starboard_threshold"])
+    if "bad_words"       in c and c["bad_words"]       is not None: BAD_WORDS      = c["bad_words"]
+    if "auto_responses"  in c and c["auto_responses"]  is not None: AUTO_RESPONSES = c["auto_responses"]
+
+
+# XP sistemos pagalbinės funkcijos
+def xp_needed_for_level(level: int) -> int:
+    return 50 * (level ** 2) if level > 0 else 0
+
+
+def calc_level_from_xp(total_xp: int) -> int:
+    level = 0
+    while total_xp >= xp_needed_for_level(level + 1):
+        level += 1
+    return level
+
+
+async def handle_level_up(guild: discord.Guild, member: discord.Member, new_level: int):
+    level_roles = bot_config.get("level_roles", {})
+    role_id = level_roles.get(str(new_level))
+    if role_id:
+        role = guild.get_role(int(role_id))
+        if role:
+            try:
+                await member.add_roles(role, reason=f"Pasiektas {new_level} lygis")
+            except Exception:
+                pass
+    xp_total     = xp_data.get(member.id, {}).get("xp", 0)
+    xp_for_next  = xp_needed_for_level(new_level + 1)
+    embed = discord.Embed(
+        title="🎊 Lygis kilo!",
+        description=(
+            f"{member.mention} pasiekė **{new_level}** lygį! 🎉\n\n"
+            f"📊 XP: `{xp_total}` / `{xp_for_next}` (iki kito lygio)"
+        ),
+        color=discord.Color.gold(),
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text=FOOTER)
+    lv_ch_id = bot_config.get("level_up_channel_id", 0)
+    if lv_ch_id:
+        ch = guild.get_channel(int(lv_ch_id))
+        if ch:
+            try:
+                await ch.send(embed=embed)
+                return
+            except Exception:
+                pass
+    try:
+        dm_embed = embed.copy()
+        dm_embed.description = (
+            f"Sveikiname! Jūs pasiekėte **{new_level}** lygį serverio **{guild.name}**! 🎉\n\n"
+            f"📊 Iš viso XP: `{xp_total}`"
+        )
+        await member.send(embed=dm_embed)
+    except Exception:
+        pass
 
 
 @tasks.loop(minutes=5)
@@ -2286,6 +2394,20 @@ async def on_message(message: discord.Message):
             except Exception:
                 pass
 
+    # ── XP SISTEMA ──
+    if message.guild and not message.author.bot:
+        now_xp = time.time()
+        last_xp = xp_cooldowns.get(message.author.id, 0)
+        if now_xp - last_xp >= 60:
+            xp_cooldowns[message.author.id] = now_xp
+            gain = random.randint(5, 15)
+            ud = xp_data.setdefault(message.author.id, {"xp": 0, "level": 0})
+            ud["xp"] += gain
+            new_lv = calc_level_from_xp(ud["xp"])
+            if new_lv > ud.get("level", 0):
+                ud["level"] = new_lv
+                bot.loop.create_task(handle_level_up(message.guild, message.author, new_lv))
+
     content_lower = message.content.lower()
 
     if not message.author.guild_permissions.manage_messages:
@@ -3204,55 +3326,57 @@ async def cmd_lb(ctx):
 
 @bot.command(name="komandos", aliases=["commands"])
 async def cmd_help(ctx):
+    prefix = bot_config.get("prefix", "!")
     embed = discord.Embed(
         title="📖 LT MARKET — Komandų sąrašas",
-        description="Žemiau rasite visas galimas komandas.",
+        description=f"Dabartinis prefiksas: `{prefix}`",
         color=MAIN_COLOR,
         timestamp=discord.utils.utcnow()
     )
     embed.add_field(name="🛒 Marketplace", value=(
-        "`!panel` · `/panel` — ticket panelis\n"
-        "`/buy` — pirkti iš balanso\n"
-        "`/balansas` · `!bal` — balansas\n"
-        "`/kaina` — kainų lentelė\n"
-        "`/profile` — jūsų profilis\n"
-        "`/taisykles` · `/faq` — info"
+        f"`{prefix}panel` · `/panel` — ticket panelis\n"
+        f"`/buy` — pirkti iš balanso\n"
+        f"`{prefix}bal` · `/balansas` — balansas\n"
+        f"`/kaina` — kainų lentelė\n"
+        f"`/profile` — jūsų profilis\n"
+        f"`/taisykles` · `/faq` — info"
     ), inline=True)
-    embed.add_field(name="⭐ Bendruomenė", value=(
-        "`!rep` / `+rep` — atsiliepimas\n"
-        "`!lb` — top pirkėjai\n"
-        "`!poll Kl. | A | B` — balsavimas\n"
-        "`!giveaway SEC PRIZAS` — giveaway\n"
-        "`!suggest` — pateikti siūlymą\n"
-        "`!coin` · `!dice` · `!8ball` · `!choose`"
+    embed.add_field(name="🎮 Ekonomika", value=(
+        f"`{prefix}daily` — dieninė premija\n"
+        f"`{prefix}work` — uždirbti monetas\n"
+        f"`{prefix}coinflip <suma>` — 50/50\n"
+        f"`{prefix}slots <suma>` — slot machine\n"
+        f"`{prefix}rob @narys` — vogti"
     ), inline=True)
-    embed.add_field(name="📊 Informacija", value=(
-        "`!ping` — bot atsakymo laikas\n"
-        "`!stats` · `!serverinfo` · `!memberinfo`\n"
-        "`!avatar` · `!roleinfo` · `!history`\n"
-        "`!userinfo` · `!findticket`"
+    embed.add_field(name="📊 Lygiai & Reputacija", value=(
+        f"`{prefix}rank [@narys]` — XP rangas\n"
+        f"`{prefix}toplevel` — XP lyderiai\n"
+        f"`{prefix}lb` — top pirkėjai\n"
+        f"`{prefix}rep` / `+rep` — atsiliepimas\n"
+        f"`{prefix}ping` — latency"
+    ), inline=True)
+    embed.add_field(name="🎉 Bendruomenė", value=(
+        f"`{prefix}poll Kl. | A | B` — balsavimas\n"
+        f"`{prefix}giveaway SEC PRIZAS` — giveaway\n"
+        f"`{prefix}suggest` — siūlymas\n"
+        f"`{prefix}coin` · `{prefix}dice` · `{prefix}8ball`\n"
+        f"`{prefix}serverinfo` · `{prefix}memberinfo`"
     ), inline=True)
     embed.add_field(name="🛡️ Moderavimas (staff)", value=(
-        "`!kick` · `!ban` · `!unban`\n"
-        "`!mute [laikas] [priežastis]` · `!unmute`\n"
-        "`!warn` · `!warnings` · `!clearwarnings`\n"
-        "`!purge N` · `!slowmode N` · `!lock` · `!unlock`\n"
-        "`!announce #kanalas Žinutė`"
+        f"`{prefix}kick` · `{prefix}ban` · `{prefix}unban`\n"
+        f"`{prefix}mute` · `{prefix}unmute` · `{prefix}warn`\n"
+        f"`{prefix}purge N` · `{prefix}lock` · `{prefix}unlock`\n"
+        f"`{prefix}addstock` · `{prefix}viewstock`\n"
+        f"`{prefix}sale` · `{prefix}endsale` · `{prefix}promos`"
     ), inline=True)
-    embed.add_field(name="📦 Sandėlis (staff)", value=(
-        "`!addstock` · `!viewstock` · `!removestock`\n"
-        "`!addbal` · `!removebal` · `!clearstock`\n"
-        "`!createpromo` · `!deletepromo` · `!promos`\n"
-        "`!sale` · `!endsale`"
+    embed.add_field(name="⚙️ Administravimas", value=(
+        f"`{prefix}setup` — konfigūracijos vedlys\n"
+        f"`{prefix}config` — peržiūrėti nustatymus\n"
+        f"`{prefix}set <nustatymas> <reikšmė>`\n"
+        f"`{prefix}setpayment` · `{prefix}setbadword`\n"
+        f"`{prefix}setlevelrole` · `{prefix}addcategory`"
     ), inline=True)
-    embed.add_field(name="🔒 Administravimas (staff)", value=(
-        "`!blacklist` · `!unblacklist` · `!bans`\n"
-        "`!mystats` · `!staffstats`\n"
-        "`!dmrole @rolė Žinutė`\n"
-        "`!reactionrole` · `!removereactionrole`\n"
-        "`!approve` · `!deny` (siūlymai)"
-    ), inline=True)
-    embed.set_footer(text=f"LT MARKET | Prefix: ! • {FOOTER}")
+    embed.set_footer(text=f"LT MARKET | Prefix: {prefix} • {FOOTER}")
     await ctx.send(embed=embed)
 
 
@@ -3851,6 +3975,716 @@ async def cmd_findticket(ctx, member: discord.Member = None):
     embed.add_field(name="⚠️ Įspėjimai", value=f"`{warns}`",          inline=True)
     embed.add_field(name="🚫 Blacklist",  value=bl,                    inline=True)
     embed.set_footer(text=f"ID: {target.id} • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         KONFIGŪRACIJOS SISTEMA
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+CONFIG_KEYS = {
+    "prefix":             {"type": "str",     "cfg_key": "prefix",              "desc": "Boto prefiksas (pvz. `!` arba `?`)"},
+    "staffrole":          {"type": "role",    "cfg_key": "staff_role_id",        "desc": "Staff rolė"},
+    "logchannel":         {"type": "channel", "cfg_key": "log_channel_id",       "desc": "Log kanalas"},
+    "repchannel":         {"type": "channel", "cfg_key": "rep_channel_id",       "desc": "Rep/atsiliepimų kanalas"},
+    "helpchannel":        {"type": "channel", "cfg_key": "help_channel_id",      "desc": "AI/help kanalas"},
+    "welcomechannel":     {"type": "channel", "cfg_key": "welcome_channel_id",   "desc": "Pasisveikinimų kanalas"},
+    "suggestionchannel":  {"type": "channel", "cfg_key": "suggestion_channel_id","desc": "Siūlymų kanalas"},
+    "starboardchannel":   {"type": "channel", "cfg_key": "starboard_channel_id", "desc": "Starboard kanalas"},
+    "statschannel":       {"type": "channel", "cfg_key": "stats_channel_id",     "desc": "Statistikos kanalas"},
+    "levelupchannel":     {"type": "channel", "cfg_key": "level_up_channel_id",  "desc": "Lygio kėlimo pranešimų kanalas"},
+    "boostchannel":       {"type": "channel", "cfg_key": "boost_channel_id",     "desc": "Boost pasveikinimo kanalas"},
+    "boostrole":          {"type": "role",    "cfg_key": "boost_role_id",        "desc": "Boost rolė"},
+    "viprole":            {"type": "role",    "cfg_key": "vip_role_id",          "desc": "VIP rolė"},
+    "memberrole":         {"type": "role",    "cfg_key": "member_role_id",       "desc": "Narių rolė"},
+    "ticketcategory":     {"type": "category","cfg_key": "ticket_category_id",   "desc": "Ticket'ų Discord kategorija"},
+    "paypal":             {"type": "str",     "cfg_key": "paypal_email",         "desc": "PayPal el. paštas"},
+    "iban":               {"type": "str",     "cfg_key": "bank_iban",            "desc": "Banko IBAN"},
+    "ltc":                {"type": "str",     "cfg_key": "ltc_address",          "desc": "LTC kriptovaliutos adresas"},
+    "sol":                {"type": "str",     "cfg_key": "sol_address",          "desc": "SOL kriptovaliutos adresas"},
+    "buyprice":           {"type": "float",   "cfg_key": "buy_price",            "desc": "Produkto kaina (€)"},
+    "ticketlimit":        {"type": "int",     "cfg_key": "ticket_daily_limit",   "desc": "Max ticket'ų per dieną vienam nariui"},
+    "vippurchases":       {"type": "int",     "cfg_key": "vip_purchase_threshold","desc": "Pirkimų skaičius VIP gauti"},
+    "starboardmin":       {"type": "int",     "cfg_key": "starboard_threshold",  "desc": "Min. ⭐ kiekis patekti į starboard"},
+}
+
+
+def _fmt_cfg_value(key_info: dict, val) -> str:
+    t = key_info["type"]
+    if val is None:
+        return "`nenustatyta`"
+    if t == "role":
+        return f"<@&{val}>"
+    if t in ("channel", "category"):
+        return f"<#{val}>"
+    if t == "float":
+        return f"`{float(val):.2f} €`"
+    return f"`{val}`"
+
+
+@bot.command(name="config", aliases=["settings", "nustatymai"])
+async def cmd_config(ctx):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali peržiūrėti konfigūraciją.", delete_after=5)
+    c = bot_config
+    prefix_v   = c.get("prefix", "!")
+    lines_main = [
+        f"🔤 **Prefiksas:** `{prefix_v}`",
+        f"👮 **Staff rolė:** {_fmt_cfg_value(CONFIG_KEYS['staffrole'], c.get('staff_role_id'))}",
+        f"📋 **Log kanalas:** {_fmt_cfg_value(CONFIG_KEYS['logchannel'], c.get('log_channel_id'))}",
+        f"⭐ **Rep kanalas:** {_fmt_cfg_value(CONFIG_KEYS['repchannel'], c.get('rep_channel_id'))}",
+        f"🆘 **Help kanalas:** {_fmt_cfg_value(CONFIG_KEYS['helpchannel'], c.get('help_channel_id'))}",
+        f"👋 **Welcome kanalas:** {_fmt_cfg_value(CONFIG_KEYS['welcomechannel'], c.get('welcome_channel_id'))}",
+        f"💡 **Siūlymų kanalas:** {_fmt_cfg_value(CONFIG_KEYS['suggestionchannel'], c.get('suggestion_channel_id'))}",
+        f"⭐ **Starboard kanalas:** {_fmt_cfg_value(CONFIG_KEYS['starboardchannel'], c.get('starboard_channel_id'))}",
+        f"📊 **Statistikos kanalas:** {_fmt_cfg_value(CONFIG_KEYS['statschannel'], c.get('stats_channel_id'))}",
+        f"🎊 **Lygio kėlimo kanalas:** {_fmt_cfg_value(CONFIG_KEYS['levelupchannel'], c.get('level_up_channel_id'))}",
+        f"🚀 **Boost kanalas:** {_fmt_cfg_value(CONFIG_KEYS['boostchannel'], c.get('boost_channel_id'))}",
+    ]
+    lines_roles = [
+        f"💎 **VIP rolė:** {_fmt_cfg_value(CONFIG_KEYS['viprole'], c.get('vip_role_id'))}",
+        f"👥 **Narių rolė:** {_fmt_cfg_value(CONFIG_KEYS['memberrole'], c.get('member_role_id'))}",
+        f"🚀 **Boost rolė:** {_fmt_cfg_value(CONFIG_KEYS['boostrole'], c.get('boost_role_id'))}",
+    ]
+    lines_market = [
+        f"💙 **PayPal:** `{c.get('paypal_email', PAYPAL_EMAIL)}`",
+        f"🏦 **IBAN:** `{c.get('bank_iban', BANK_IBAN)}`",
+        f"🪙 **LTC:** `{c.get('ltc_address', LTC_ADDRESS)}`",
+        f"🟣 **SOL:** `{c.get('sol_address', SOL_ADDRESS)}`",
+        f"💰 **Kaina:** `{float(c.get('buy_price', BUY_PRICE)):.2f} €`",
+        f"🎫 **Ticket limitas:** `{c.get('ticket_daily_limit', TICKET_DAILY_LIMIT)}`/dieną",
+        f"💎 **VIP po:** `{c.get('vip_purchase_threshold', VIP_PURCHASE_THRESHOLD)}` pirkimų",
+        f"⭐ **Starboard min.:** `{c.get('starboard_threshold', STARBOARD_THRESHOLD)}` ⭐",
+    ]
+    embed = discord.Embed(
+        title="⚙️ LT MARKET — Konfigūracija",
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.add_field(name="📡 Kanalai", value="\n".join(lines_main), inline=False)
+    embed.add_field(name="🎭 Rolės", value="\n".join(lines_roles), inline=True)
+    embed.add_field(name="🛒 Marketplace", value="\n".join(lines_market), inline=True)
+    embed.set_footer(text=f"Naudokite `{prefix_v}set <nustatymas> <reikšmė>` keisti • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="set", aliases=["setconfig"])
+async def cmd_set(ctx, key: str = None, *, value: str = None):
+    if not ctx.author.guild_permissions.administrator:
+        return await ctx.send("❌ Tik administratoriai gali keisti konfigūraciją.", delete_after=5)
+    prefix = bot_config.get("prefix", "!")
+    if not key:
+        keys_list = "\n".join(f"`{k}` — {v['desc']}" for k, v in CONFIG_KEYS.items())
+        embed = discord.Embed(
+            title="⚙️ Galimi nustatymai",
+            description=f"Naudojimas: `{prefix}set <nustatymas> <reikšmė>`\n\n{keys_list}",
+            color=MAIN_COLOR
+        )
+        embed.set_footer(text=FOOTER)
+        return await ctx.send(embed=embed)
+    key = key.lower()
+    if key not in CONFIG_KEYS:
+        return await ctx.send(f"❌ Nežinomas nustatymas `{key}`. Rašykite `{prefix}set` sąrašui.", delete_after=8)
+    if not value:
+        return await ctx.send(f"❌ Nurodykite reikšmę: `{prefix}set {key} <reikšmė>`", delete_after=8)
+    info = CONFIG_KEYS[key]
+    t = info["type"]
+    parsed = None
+    try:
+        if t == "role":
+            if ctx.message.role_mentions:
+                parsed = ctx.message.role_mentions[0].id
+            else:
+                parsed = int(value.strip().lstrip("<@&>").rstrip(">"))
+        elif t in ("channel", "category"):
+            if ctx.message.channel_mentions:
+                parsed = ctx.message.channel_mentions[0].id
+            else:
+                parsed = int(value.strip().lstrip("<#>").rstrip(">"))
+        elif t == "int":
+            parsed = int(value.strip())
+        elif t == "float":
+            parsed = float(value.strip().replace(",", "."))
+        else:
+            parsed = value.strip()
+    except (ValueError, IndexError):
+        return await ctx.send(f"❌ Neteisingas formatas `{value}` nustatymui `{key}`.", delete_after=8)
+    bot_config[info["cfg_key"]] = parsed
+    apply_config()
+    save_data()
+    embed = discord.Embed(
+        title="✅ Nustatymas išsaugotas",
+        description=f"**{key}** → {_fmt_cfg_value(info, parsed)}",
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="setup")
+@commands.has_permissions(administrator=True)
+async def cmd_setup(ctx):
+    prefix = bot_config.get("prefix", "!")
+
+    def chk(m):
+        return m.author == ctx.author and m.channel == ctx.channel
+
+    steps = [
+        ("staff_role_id",       "role",    "👮 **Staff rolė**\nPaminėkite @Staff rolę arba įveskite jos ID:"),
+        ("log_channel_id",      "channel", "📋 **Log kanalas**\nPaminėkite #kanalą arba įveskite jo ID:"),
+        ("rep_channel_id",      "channel", "⭐ **Rep kanalas**\nPaminėkite #kanalą arba įveskite jo ID:"),
+        ("help_channel_id",     "channel", "🆘 **Help/AI kanalas**\nPaminėkite #kanalą arba įveskite jo ID:"),
+        ("welcome_channel_id",  "channel", "👋 **Welcome kanalas**\nPaminėkite #kanalą arba įveskite jo ID:"),
+        ("paypal_email",        "str",     "💙 **PayPal el. paštas**\nĮveskite PayPal el. paštą:"),
+        ("bank_iban",           "str",     "🏦 **Banko IBAN**\nĮveskite IBAN numerį:"),
+        ("buy_price",           "float",   "💰 **Produkto kaina (€)**\nĮveskite kainą, pvz. `5.00`:"),
+        ("prefix",              "str",     f"🔤 **Prefiksas**\nĮveskite prefiksą (pvz. `!` arba `?`). Dabartinis: `{prefix}`"),
+    ]
+
+    start_embed = discord.Embed(
+        title="⚙️ LT MARKET — Konfigūracijos Vedlys",
+        description=(
+            "Atsakykite į klausimus, kad sukonfigūruotumėte botą.\n\n"
+            "📌 Rašykite **`skip`** žingsnį praleisti.\n"
+            "❌ Rašykite **`cancel`** nutraukti vedlį.\n"
+            "⏰ Kiekvienas klausimas laukia **60 sekundžių**."
+        ),
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    start_embed.set_footer(text=FOOTER)
+    await ctx.send(embed=start_embed)
+    await asyncio.sleep(1)
+
+    for cfg_key, t, prompt in steps:
+        p_embed = discord.Embed(description=f"**{prompt}**", color=MAIN_COLOR)
+        p_embed.set_footer(text="skip — praleisti  •  cancel — nutraukti")
+        await ctx.send(embed=p_embed)
+        try:
+            reply = await bot.wait_for("message", check=chk, timeout=60)
+        except asyncio.TimeoutError:
+            return await ctx.send("⏰ Vedlys baigė darbą (60s timeout).")
+        text = reply.content.strip()
+        if text.lower() == "cancel":
+            return await ctx.send("❌ Konfigūracija nutraukta.")
+        if text.lower() == "skip":
+            await ctx.send("⏭️ Praleista.", delete_after=3)
+            continue
+        parsed = None
+        try:
+            if t == "role":
+                parsed = reply.role_mentions[0].id if reply.role_mentions else int(text.strip("<@&>"))
+            elif t == "channel":
+                parsed = reply.channel_mentions[0].id if reply.channel_mentions else int(text.strip("<#>"))
+            elif t == "float":
+                parsed = float(text.replace(",", "."))
+            else:
+                parsed = text
+        except Exception:
+            await ctx.send("⚠️ Neteisingas formatas — praleista.", delete_after=5)
+            continue
+        if parsed is not None:
+            bot_config[cfg_key] = parsed
+
+    apply_config()
+    save_data()
+    done_embed = discord.Embed(
+        title="✅ Konfigūracija išsaugota!",
+        description=(
+            "Visi nustatymai sėkmingai pritaikyti.\n\n"
+            f"📋 Naudokite `{bot_config.get('prefix','!')}config` peržiūrėti visus nustatymus."
+        ),
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    done_embed.set_footer(text=FOOTER)
+    await ctx.send(embed=done_embed)
+
+
+@bot.command(name="addcategory")
+async def cmd_addcategory(ctx, name: str = None, emoji: str = "📦"):
+    if not ctx.author.guild_permissions.administrator:
+        return await ctx.send("❌ Tik administratoriai gali valdyti kategorijas.", delete_after=5)
+    if not name:
+        return await ctx.send("❌ Naudojimas: `!addcategory <pavadinimas> [emoji]`", delete_after=8)
+    label = name.capitalize()
+    key   = name.lower()
+    if label in CATEGORY_MAP:
+        return await ctx.send(f"⚠️ Kategorija `{label}` jau egzistuoja.", delete_after=6)
+    CATEGORY_MAP[label] = key
+    if key not in products:
+        products[key] = []
+    saved_cats = bot_config.get("custom_categories", {})
+    saved_cats[label] = {"key": key, "emoji": emoji}
+    bot_config["custom_categories"] = saved_cats
+    save_data()
+    embed = discord.Embed(
+        title="✅ Kategorija pridėta",
+        description=f"{emoji} **{label}** (`{key}`) sėkmingai pridėta į ticket meniu.",
+        color=SUCCESS_COLOR
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="removecategory")
+async def cmd_removecategory(ctx, *, name: str = None):
+    if not ctx.author.guild_permissions.administrator:
+        return await ctx.send("❌ Tik administratoriai gali valdyti kategorijas.", delete_after=5)
+    if not name:
+        return await ctx.send("❌ Naudojimas: `!removecategory <pavadinimas>`", delete_after=8)
+    label = name.capitalize()
+    if label not in CATEGORY_MAP:
+        return await ctx.send(f"❌ Kategorija `{label}` nerasta.", delete_after=6)
+    del CATEGORY_MAP[label]
+    saved_cats = bot_config.get("custom_categories", {})
+    saved_cats.pop(label, None)
+    bot_config["custom_categories"] = saved_cats
+    save_data()
+    await ctx.send(f"✅ Kategorija **{label}** pašalinta.", delete_after=8)
+
+
+@bot.command(name="setpayment")
+async def cmd_setpayment(ctx, method: str = None, *, value: str = None):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali keisti mokėjimo duomenis.", delete_after=5)
+    methods = {"paypal": "paypal_email", "iban": "bank_iban", "ltc": "ltc_address", "sol": "sol_address", "recipient": "bank_recipient"}
+    if not method or method.lower() not in methods or not value:
+        lines = "\n".join(f"`!setpayment {k} <reikšmė>` — {v}" for k, v in {
+            "paypal": "PayPal el. paštas", "iban": "Banko IBAN", "ltc": "LTC adresas",
+            "sol": "SOL adresas", "recipient": "Gavėjo vardas"
+        }.items())
+        return await ctx.send(f"❌ Naudojimas:\n{lines}", delete_after=12)
+    cfg_key = methods[method.lower()]
+    bot_config[cfg_key] = value.strip()
+    apply_config()
+    save_data()
+    await ctx.send(f"✅ **{method.upper()}** atnaujintas: `{value.strip()}`", delete_after=8)
+
+
+@bot.command(name="setbadword")
+async def cmd_setbadword(ctx, action: str = None, *, word: str = None):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali valdyti draudžiamus žodžius.", delete_after=5)
+    global BAD_WORDS
+    if action == "add" and word:
+        w = word.lower().strip()
+        if w not in BAD_WORDS:
+            BAD_WORDS.append(w)
+            bot_config["bad_words"] = BAD_WORDS
+            save_data()
+        await ctx.send(f"✅ Draudžiamas žodis `{w}` pridėtas.", delete_after=6)
+    elif action == "remove" and word:
+        w = word.lower().strip()
+        if w in BAD_WORDS:
+            BAD_WORDS.remove(w)
+            bot_config["bad_words"] = BAD_WORDS
+            save_data()
+            await ctx.send(f"✅ Žodis `{w}` pašalintas.", delete_after=6)
+        else:
+            await ctx.send(f"⚠️ Žodis `{w}` nebuvo sąraše.", delete_after=6)
+    elif action == "list":
+        words = "`, `".join(BAD_WORDS) if BAD_WORDS else "—"
+        await ctx.send(f"🚫 **Draudžiami žodžiai:** `{words}`", delete_after=15)
+    else:
+        await ctx.send("❌ Naudojimas: `!setbadword add/remove/list <žodis>`", delete_after=8)
+
+
+@bot.command(name="setautoresponse")
+async def cmd_setautoresponse(ctx, action: str = None, keyword: str = None, *, response: str = None):
+    if not ctx.author.guild_permissions.administrator and not is_staff(ctx.author):
+        return await ctx.send("❌ Tik admin/staff gali valdyti auto-atsakymus.", delete_after=5)
+    global AUTO_RESPONSES
+    if action == "add" and keyword and response:
+        AUTO_RESPONSES[keyword.lower()] = response
+        bot_config["auto_responses"] = dict(AUTO_RESPONSES)
+        save_data()
+        await ctx.send(f"✅ Auto-atsakymas `{keyword.lower()}` pridėtas.", delete_after=6)
+    elif action == "remove" and keyword:
+        k = keyword.lower()
+        if k in AUTO_RESPONSES:
+            del AUTO_RESPONSES[k]
+            bot_config["auto_responses"] = dict(AUTO_RESPONSES)
+            save_data()
+            await ctx.send(f"✅ Auto-atsakymas `{k}` pašalintas.", delete_after=6)
+        else:
+            await ctx.send(f"⚠️ Auto-atsakymas `{k}` nerastas.", delete_after=6)
+    elif action == "list":
+        if AUTO_RESPONSES:
+            lines = "\n".join(f"• `{k}` → {v}" for k, v in list(AUTO_RESPONSES.items())[:15])
+        else:
+            lines = "— Nėra auto-atsakymų"
+        embed = discord.Embed(title="🤖 Auto-atsakymai", description=lines, color=MAIN_COLOR)
+        embed.set_footer(text=FOOTER)
+        await ctx.send(embed=embed, delete_after=20)
+    else:
+        await ctx.send("❌ Naudojimas: `!setautoresponse add/remove/list <raktažodis> [atsakymas]`", delete_after=10)
+
+
+@bot.command(name="setlevelrole")
+async def cmd_setlevelrole(ctx, level: int = None, role: discord.Role = None):
+    if not ctx.author.guild_permissions.administrator:
+        return await ctx.send("❌ Tik administratoriai gali nustatyti lygio roles.", delete_after=5)
+    if not level or not role:
+        return await ctx.send("❌ Naudojimas: `!setlevelrole <lygis> @Rolė`", delete_after=8)
+    lr = bot_config.get("level_roles", {})
+    lr[str(level)] = role.id
+    bot_config["level_roles"] = lr
+    save_data()
+    await ctx.send(f"✅ Lygis **{level}** → {role.mention} nustatyta!", delete_after=8)
+
+
+@bot.command(name="levelroles")
+async def cmd_levelroles(ctx):
+    lr = bot_config.get("level_roles", {})
+    if not lr:
+        return await ctx.send("ℹ️ Lygio rolės nenustatytos. Naudokite `!setlevelrole <lygis> @Rolė`.", delete_after=10)
+    lines = []
+    for lvl, rid in sorted(lr.items(), key=lambda x: int(x[0])):
+        role = ctx.guild.get_role(int(rid))
+        lines.append(f"**Lygis {lvl}** → {role.mention if role else f'`{rid}` (nerasta)'}")
+    embed = discord.Embed(title="🎭 Lygio Rolės", description="\n".join(lines), color=MAIN_COLOR)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         XP / LYGIŲ SISTEMA
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+@bot.command(name="rank", aliases=["lygis", "xp"])
+async def cmd_rank(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    ud     = xp_data.get(target.id, {"xp": 0, "level": 0})
+    xp_now = ud.get("xp", 0)
+    lv_now = ud.get("level", 0)
+    xp_cur = xp_needed_for_level(lv_now)
+    xp_nxt = xp_needed_for_level(lv_now + 1)
+    xp_seg = xp_now - xp_cur
+    xp_need = xp_nxt - xp_cur
+    pct     = int((xp_seg / xp_need * 10)) if xp_need > 0 else 10
+    bar     = "🟦" * pct + "⬛" * (10 - pct)
+
+    sorted_users = sorted(xp_data.items(), key=lambda x: x[1].get("xp", 0), reverse=True)
+    rank_pos = next((i + 1 for i, (uid, _) in enumerate(sorted_users) if uid == target.id), "—")
+
+    embed = discord.Embed(
+        title=f"📊 {target.display_name} — XP Rangas",
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    embed.add_field(name="🏅 Lygis",    value=f"**{lv_now}**",           inline=True)
+    embed.add_field(name="✨ XP",        value=f"`{xp_now:,}`",           inline=True)
+    embed.add_field(name="📈 Pozicija", value=f"**#{rank_pos}**",         inline=True)
+    embed.add_field(
+        name=f"Progresas → Lygis {lv_now + 1}",
+        value=f"{bar} `{xp_seg}/{xp_need}` XP",
+        inline=False
+    )
+    embed.set_footer(text=f"{FOOTER} • XP gaunamas už žinutes (1/min)")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="toplevel", aliases=["xptop", "lvtop"])
+async def cmd_toplevel(ctx):
+    if not xp_data:
+        return await ctx.send("ℹ️ Dar niekas nesurinko XP.", delete_after=8)
+    top = sorted(xp_data.items(), key=lambda x: x[1].get("xp", 0), reverse=True)[:10]
+    medals = ["🥇", "🥈", "🥉"] + ["🏅"] * 7
+    lines = []
+    for i, (uid, ud) in enumerate(top):
+        member = ctx.guild.get_member(uid)
+        name   = member.display_name if member else f"<@{uid}>"
+        lv     = ud.get("level", 0)
+        xp     = ud.get("xp", 0)
+        lines.append(f"{medals[i]} **{name}** — Lygis `{lv}` · `{xp:,}` XP")
+    embed = discord.Embed(
+        title="🏆 XP Lyderių Lenta",
+        description="\n".join(lines),
+        color=MAIN_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+# ==================================================
+# ═══════════════════════════════════════════════════
+#         EKONOMIKOS ŽAIDIMAI
+# ═══════════════════════════════════════════════════
+# ==================================================
+
+DAILY_BASE    = 0.25
+DAILY_STREAK  = 0.05
+DAILY_SECONDS = 86400
+
+WORK_PHRASES = [
+    "Išvažiavote pristatyti paketų ir uždirbote",
+    "Parduodavote lemonadą gatvėje ir susirinkote",
+    "Sutvarkysite draugo kompiuterį ir gavote",
+    "Pardavėte senas knygas ir gavote",
+    "Atlikote freelance darbą ir gavote",
+    "Laimėjote mini konkursą ir gavote",
+    "Radote grynųjų gatvėje (kiek nepatogu)",
+    "Išnuomojote savo kambariuką ir gavote",
+    "Parašėte blogą ir gavote reklamos pelno",
+    "Nutaisėte kaimynų vandens vamzdį ir gavote",
+]
+
+SLOT_SYMBOLS = ["🍒", "🍋", "🍊", "🍇", "⭐", "💎"]
+SLOT_WEIGHTS = [35,   25,   20,   12,   6,    2]
+
+
+def _spin_slots():
+    return random.choices(SLOT_SYMBOLS, weights=SLOT_WEIGHTS, k=3)
+
+
+def _slots_multiplier(reels: list) -> float:
+    if reels[0] == reels[1] == reels[2]:
+        m = {"💎": 10.0, "⭐": 7.0, "🍇": 5.0, "🍊": 4.0, "🍋": 3.0, "🍒": 2.0}
+        return m.get(reels[0], 2.0)
+    if reels[0] == reels[1] or reels[1] == reels[2] or reels[0] == reels[2]:
+        return 1.5
+    if "💎" in reels:
+        return 1.2
+    return 0.0
+
+
+@bot.command(name="daily", aliases=["dieninis"])
+async def cmd_daily(ctx):
+    uid  = ctx.author.id
+    now  = time.time()
+    info = daily_claims.get(uid, {"last_claim": 0, "streak": 0})
+    last = info["last_claim"]
+    elapsed = now - last
+
+    if elapsed < DAILY_SECONDS:
+        remaining = int(DAILY_SECONDS - elapsed)
+        h, rem = divmod(remaining, 3600)
+        m_   = rem // 60
+        return await ctx.send(
+            f"⏳ {ctx.author.mention} Jau pasiėmėte dieniną premiją!\n"
+            f"🕐 Kita premija po: **{h}h {m_}min**",
+            delete_after=10
+        )
+
+    if elapsed < DAILY_SECONDS * 2:
+        streak = info["streak"] + 1
+    else:
+        streak = 1
+
+    reward = round(DAILY_BASE + DAILY_STREAK * min(streak - 1, 6), 2)
+    balances[uid] = round(balances.get(uid, 0.0) + reward, 2)
+    daily_claims[uid] = {"last_claim": now, "streak": streak}
+    save_data()
+
+    streak_bar = "🔥" * min(streak, 7) + "⬜" * max(0, 7 - streak)
+    bonus_note = f" (streak x{min(streak,7)} 🔥)" if streak > 1 else ""
+    embed = discord.Embed(
+        title="🎁 Dieninė Premija!",
+        description=(
+            f"{ctx.author.mention} gavo **+{reward:.2f} €**{bonus_note}!\n\n"
+            f"🔥 **Serija:** `{streak}` diena (-os)\n"
+            f"{streak_bar}\n\n"
+            f"💰 **Balansas:** `{balances[uid]:.2f} €`"
+        ),
+        color=discord.Color.gold(),
+        timestamp=discord.utils.utcnow()
+    )
+    if streak >= 7:
+        embed.add_field(name="🏆 Maksimali serija!", value="Sveikiname — jūs kiekviena diena prisijungiate!", inline=False)
+    embed.set_thumbnail(url=ctx.author.display_avatar.url)
+    embed.set_footer(text=f"Kita premija po 24h • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="coinflip", aliases=["cf", "moneta"])
+async def cmd_coinflip(ctx, amount: str = None):
+    uid = ctx.author.id
+    bal = balances.get(uid, 0.0)
+    if not amount:
+        return await ctx.send(f"❌ Naudojimas: `!coinflip <suma>` (pvz. `!coinflip 0.50`)", delete_after=8)
+    try:
+        bet = float(amount.replace(",", "."))
+    except ValueError:
+        return await ctx.send("❌ Įveskite teisingą sumą.", delete_after=6)
+    if bet < 0.10:
+        return await ctx.send("❌ Minimali statymų suma: `0.10 €`", delete_after=6)
+    if bet > 10.00:
+        return await ctx.send("❌ Maksimali statymų suma: `10.00 €`", delete_after=6)
+    if bal < bet:
+        return await ctx.send(f"❌ Nepakankamas balansas (`{bal:.2f} €`). Reikia: `{bet:.2f} €`", delete_after=8)
+
+    win  = random.random() < 0.5
+    side = random.choice(["🪙 Galva", "🔵 Uodega"])
+    if win:
+        balances[uid] = round(bal + bet, 2)
+        color = SUCCESS_COLOR
+        result_txt = f"✅ **Laimėjote!** +`{bet:.2f} €`"
+    else:
+        balances[uid] = round(bal - bet, 2)
+        color = DANGER_COLOR
+        result_txt = f"❌ **Pralaimėjote!** -`{bet:.2f} €`"
+    save_data()
+    embed = discord.Embed(
+        title=f"🪙 Monetų Metimas — {side}",
+        description=(
+            f"{result_txt}\n\n"
+            f"**Statymas:** `{bet:.2f} €`\n"
+            f"**Balansas:** `{balances[uid]:.2f} €`"
+        ),
+        color=color,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_thumbnail(url=ctx.author.display_avatar.url)
+    embed.set_footer(text=f"50/50 šansas • {FOOTER}")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="slots", aliases=["slot", "automatai"])
+async def cmd_slots(ctx, amount: str = None):
+    uid = ctx.author.id
+    bal = balances.get(uid, 0.0)
+    if not amount:
+        return await ctx.send("❌ Naudojimas: `!slots <suma>` (pvz. `!slots 0.50`)", delete_after=8)
+    try:
+        bet = float(amount.replace(",", "."))
+    except ValueError:
+        return await ctx.send("❌ Įveskite teisingą sumą.", delete_after=6)
+    if bet < 0.10:
+        return await ctx.send("❌ Minimali statymų suma: `0.10 €`", delete_after=6)
+    if bet > 10.00:
+        return await ctx.send("❌ Maksimali statymų suma: `10.00 €`", delete_after=6)
+    if bal < bet:
+        return await ctx.send(f"❌ Nepakankamas balansas (`{bal:.2f} €`). Reikia: `{bet:.2f} €`", delete_after=8)
+
+    reels = _spin_slots()
+    mult  = _slots_multiplier(reels)
+    gain  = round(bet * mult, 2)
+    net   = round(gain - bet, 2)
+    balances[uid] = round(bal + net, 2)
+    save_data()
+
+    display = "  |  ".join(reels)
+    if mult >= 7:
+        title = "🎰 JACKPOT!! 💎"
+        color = discord.Color.gold()
+    elif mult >= 2:
+        title = "🎰 Laimėjote!"
+        color = SUCCESS_COLOR
+    elif mult > 0:
+        title = "🎰 Mažas laimėjimas"
+        color = MAIN_COLOR
+    else:
+        title = "🎰 Pralaimėjote"
+        color = DANGER_COLOR
+
+    result_txt = (
+        f"**+{gain:.2f} €** (x{mult})" if mult > 0 else f"**-{bet:.2f} €**"
+    )
+    embed = discord.Embed(
+        title=title,
+        description=(
+            f"╔══════════════╗\n"
+            f"║  {display}  ║\n"
+            f"╚══════════════╝\n\n"
+            f"{result_txt}\n"
+            f"**Statymas:** `{bet:.2f} €`\n"
+            f"**Balansas:** `{balances[uid]:.2f} €`"
+        ),
+        color=color,
+        timestamp=discord.utils.utcnow()
+    )
+    if mult == 0:
+        embed.add_field(name="💡 Prizai", value="2x vienodi · 1.5x du vienodi · 1.2x 💎 bet kur · Jackpot 💎💎💎 = 10x", inline=False)
+    embed.set_footer(text=FOOTER)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="work", aliases=["dirbti"])
+async def cmd_work(ctx):
+    uid = ctx.author.id
+    now = time.time()
+    last_w = work_cooldowns.get(uid, 0)
+    cooldown_secs = 3600
+    if now - last_w < cooldown_secs:
+        remaining = int(cooldown_secs - (now - last_w))
+        m_, s_ = divmod(remaining, 60)
+        return await ctx.send(
+            f"⏳ {ctx.author.mention} Jūs jau dirbote! Poilsis: **{m_}min {s_}s**",
+            delete_after=8
+        )
+    reward = round(random.uniform(0.05, 0.30), 2)
+    balances[uid] = round(balances.get(uid, 0.0) + reward, 2)
+    work_cooldowns[uid] = now
+    phrase = random.choice(WORK_PHRASES)
+    embed = discord.Embed(
+        title="💼 Darbas atliktas!",
+        description=(
+            f"{phrase} **+{reward:.2f} €**!\n\n"
+            f"💰 **Balansas:** `{balances[uid]:.2f} €`"
+        ),
+        color=SUCCESS_COLOR,
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_thumbnail(url=ctx.author.display_avatar.url)
+    embed.set_footer(text=f"Kitas darbas po 1h • {FOOTER}")
+    await ctx.send(embed=embed)
+    save_data()
+
+
+@bot.command(name="rob", aliases=["vogti"])
+async def cmd_rob(ctx, target: discord.Member = None):
+    uid = ctx.author.id
+    now = time.time()
+    if not target or target.bot or target == ctx.author:
+        return await ctx.send("❌ Naudojimas: `!rob @narys`", delete_after=6)
+    last_r = rob_cooldowns.get(uid, 0)
+    cooldown_secs = 1800
+    if now - last_r < cooldown_secs:
+        remaining = int(cooldown_secs - (now - last_r))
+        m_, s_ = divmod(remaining, 60)
+        return await ctx.send(f"⏳ Galėsite plėšti po **{m_}min {s_}s**.", delete_after=8)
+    victim_bal = balances.get(target.id, 0.0)
+    if victim_bal < 0.20:
+        return await ctx.send(f"💸 {target.display_name} neturi pakankamai pinigų.", delete_after=6)
+    rob_cooldowns[uid] = now
+    success = random.random() < 0.40
+    if success:
+        stolen = round(random.uniform(0.10, min(victim_bal * 0.25, 2.0)), 2)
+        balances[uid]       = round(balances.get(uid, 0.0) + stolen, 2)
+        balances[target.id] = round(victim_bal - stolen, 2)
+        save_data()
+        embed = discord.Embed(
+            title="🦹 Pavyko!",
+            description=(
+                f"{ctx.author.mention} pavogė **{stolen:.2f} €** iš {target.mention}!\n\n"
+                f"💰 **Jūsų balansas:** `{balances[uid]:.2f} €`"
+            ),
+            color=SUCCESS_COLOR,
+            timestamp=discord.utils.utcnow()
+        )
+    else:
+        fine = round(random.uniform(0.10, 0.30), 2)
+        balances[uid] = max(0.0, round(balances.get(uid, 0.0) - fine, 2))
+        save_data()
+        embed = discord.Embed(
+            title="🚔 Sugautas!",
+            description=(
+                f"{ctx.author.mention} buvo sugautas plėšiant {target.mention}!\n"
+                f"Sumokėjo `{fine:.2f} €` baudą.\n\n"
+                f"💰 **Jūsų balansas:** `{balances[uid]:.2f} €`"
+            ),
+            color=DANGER_COLOR,
+            timestamp=discord.utils.utcnow()
+        )
+    embed.set_footer(text=f"40% sėkmės tikimybė • {FOOTER}")
     await ctx.send(embed=embed)
 
 
